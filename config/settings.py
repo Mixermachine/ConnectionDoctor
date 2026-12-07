@@ -86,7 +86,10 @@ class Settings(BaseSettings):
 
     # -- HTTP API --------------------------------------------------------------
     api_host: str = "127.0.0.1"
-    api_port: int = 8080
+    # 8180, not 8080: on the deployment node 8080 is Traefik's own entrypoint, and under hostNetwork
+    # a declared containerPort is a host port. The chart sets this explicitly; the default here only
+    # has to avoid the same trap locally.
+    api_port: int = 8180
     api_enabled: bool = True
 
     # -- UDP measurement -------------------------------------------------------

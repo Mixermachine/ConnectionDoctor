@@ -75,6 +75,13 @@ def main(argv: list[str]) -> int:
         pod.get("dnsPolicy") == "ClusterFirstWithHostNet",
         "dnsPolicy must be ClusterFirstWithHostNet when hostNetwork is set",
     )
+    tcp_ports = [int(p.get("containerPort", 0)) for p in app.get("ports", []) or []
+                 if p.get("protocol") != "UDP"]
+    check(
+        8080 not in tcp_ports,
+        "API port 8080 collides with Traefik's own entrypoint on a hostNetwork pod: the scheduler "
+        "refuses to place it and the app cannot bind",
+    )
     udp_ports = [p for p in app.get("ports", []) or [] if p.get("protocol") == "UDP"]
     check(len(udp_ports) == 1, f"expected exactly one UDP containerPort, found {len(udp_ports)}")
     if udp_ports:

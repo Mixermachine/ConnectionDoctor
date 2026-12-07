@@ -11,19 +11,19 @@ services:
       CD_ENVIRONMENT: development
       CD_DATA_DIR: /app/data
       CD_API_HOST: 0.0.0.0
-      CD_API_PORT: 8080
+      CD_API_PORT: 8180
       CD_UDP_HOST: 0.0.0.0
       CD_UDP_PORT: 8443
       CD_LOG_LEVEL: INFO
       # Local development only. The server refuses this when the API binds a public address.
       CD_ADMIT_ALL: "1"
     ports:
-      - "8080:8080"
+      - "8180:8180"
       - "8443:8443/udp"
     volumes:
       - cd-data:/app/data
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8180/health"]
       interval: 10s
       timeout: 3s
       retries: 3

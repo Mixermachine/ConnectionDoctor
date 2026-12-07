@@ -13,8 +13,11 @@ image:
 # HTTP is ordinary: Traefik fronts it on :443 and reaches the pod on this port.
 service:
   type: ClusterIP
-  port: 8080
-  targetPort: 8080
+  # NOT 8080: k3s's bundled Traefik declares 8080 as its own entrypoint, and with
+  # `hostNetwork: true` a declared containerPort is counted as a host port. 8080 on this node is
+  # Traefik's, so the pod neither schedules nor binds.
+  port: 8180
+  targetPort: 8180
   # UDP measurement exposure.
   #
   # hostNetwork is the default because k3s' servicelb exposes ports by IPv4 iptables DNAT only —
@@ -63,7 +66,7 @@ env:
   - name: CD_API_HOST
     value: "0.0.0.0"
   - name: CD_API_PORT
-    value: "8080"
+    value: "8180"
   - name: CD_UDP_HOST
     value: "0.0.0.0"
   - name: CD_UDP_PORT
