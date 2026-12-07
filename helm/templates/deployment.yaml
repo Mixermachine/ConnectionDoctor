@@ -76,13 +76,13 @@ spec:
           env:
             - name: PYTHONDONTWRITEBYTECODE
               value: "1"
+            {{- with .Values.env }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
           {{- if .Values.envFromSecret }}
           envFrom:
             - secretRef:
                 name: {{ .Values.envFromSecret }}
-          {{- end }}
-          {{- with .Values.env }}
-            {{- toYaml . | nindent 12 }}
           {{- end }}
           livenessProbe:
             httpGet:

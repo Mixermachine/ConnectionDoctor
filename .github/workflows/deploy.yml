@@ -115,15 +115,10 @@ jobs:
           set -euo pipefail
           helm lint ./helm
           helm template "$RELEASE" ./helm --namespace "$NAMESPACE" > /tmp/rendered.yaml
-          # Assertions the render must satisfy, checked here so a values mistake fails the build
-          # rather than surprising us in the field.
-          grep -q 'hostNetwork: true' /tmp/rendered.yaml \
-            || { echo "::error::UDP exposure is not hostNetwork"; exit 1; }
-          ! grep -q 'externalTrafficPolicy: Cluster' /tmp/rendered.yaml \
-            || { echo "::error::Cluster traffic policy would SNAT the measured source tuple"; exit 1; }
-          ! grep -q 'CD_ADMIT_ALL' /tmp/rendered.yaml \
-            || { echo "::error::CD_ADMIT_ALL must never reach a deployed pod"; exit 1; }
-          echo "render assertions OK"
+          # Parse, do not grep. A chart that renders env entries into envFrom passes `helm lint`
+          # and `helm template` and is rejected only by the API server's schema — which is exactly
+          # how a release failed after a fully green pipeline. tools/check_render.py asserts shapes.
+          python tools/check_render.py /tmp/rendered.yaml
 
       - name: Deploy Helm release
         run: |
