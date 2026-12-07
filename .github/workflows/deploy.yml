@@ -15,7 +15,10 @@ on:
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
-  NAMESPACE: connectiondoctor-prod
+  # Matches /root/generate_deployer_kubeconfig.sh <project-name>, which scopes the deployer
+  # kubeconfig to a namespace named after the project. There is no `-prod` suffix on this server;
+  # that was carried over from ShopBot and is guarded against below.
+  NAMESPACE: connectiondoctor
   RELEASE: connectiondoctor
 
 concurrency:
@@ -80,6 +83,19 @@ jobs:
         with:
           method: kubeconfig
           kubeconfig: ${{ secrets.KUBECONFIG }}
+
+      - name: Namespace must match the kubeconfig
+        # A scoped kubeconfig cannot create or reach another namespace. Without this check the first
+        # symptom is `namespaces "X" is forbidden` from a Helm step, which reads like a permissions
+        # bug rather than a mismatch in this file.
+        run: |
+          set -euo pipefail
+          SCOPE=$(kubectl config view --minify -o jsonpath='{..namespace}' 2>/dev/null || true)
+          echo "kubeconfig namespace scope: '${SCOPE:-<none: cluster-scoped>}'"
+          if [ -n "$SCOPE" ] && [ "$SCOPE" != "$NAMESPACE" ]; then
+            echo "::error::the deployer kubeconfig is scoped to '$SCOPE' but this workflow deploys to '$NAMESPACE'. Set NAMESPACE to '$SCOPE', or regenerate the kubeconfig for '$NAMESPACE'."
+            exit 1
+          fi
 
       - name: Secret preflight
         # A missing envFromSecret makes the pod fail with CreateContainerConfigError, which looks like

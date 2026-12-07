@@ -838,7 +838,7 @@ redaction, `main.py` wiring + SIGTERM flush,
 
 ### Phase 1b — External reachability spike (S) ⏸️
 Deploy the minimal chart (**hostNetwork + nodeSelector + ingress**) to
-`connectiondoctor-prod` before any analysis code exists. From the owner's LAN, send UDP over
+`connectiondoctor` (namespace = project name, per this server's convention — **not** `<project>-prod`, which was copied from ShopBot and does not exist here) before any analysis code exists. From the owner's LAN, send UDP over
 **v4 and v6** and confirm: packet arrives with the true source tuple, source tuple is unchanged
 after a 120 s pause, `doctor.9d3.de` serves HTTPS with a valid cert, and the pod's observed
 source address is the CGNAT exit (v4) vs the owner's native prefix (v6).
@@ -1054,7 +1054,7 @@ known limits: Python timing floor, one vantage point, no router/NAT counters, CG
 (`app.kubernetes.io/{name,instance}`), `Recreate` strategy, `randAlphaNum` rollme annotation,
 liveness/readiness probe paths `/health`, `envFromSecret`, default PVC name `{{ .Release.Name }}-data`,
 `local-path` storageClass, `clusterIssuer: letsencrypt-prod`, Traefik `websecure` annotations,
-image tag `sha-<short>` from CI, `helm upgrade --install` in namespace `connectiondoctor-prod`
+image tag `sha-<short>` from CI, `helm upgrade --install` in namespace `connectiondoctor`
 with `--create-namespace`.
 
 **Declared deltas (each must be visible in `docs/runbook.md`):**
