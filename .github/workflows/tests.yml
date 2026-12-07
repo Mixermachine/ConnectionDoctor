@@ -52,12 +52,15 @@ jobs:
         run: python tools/smoke_phase1.py --seconds 3
 
   cross-os:
+    # macOS is deliberately absent from the deploy-gating matrix: this job is a dependency of the
+    # deploy, and a queued macos-latest runner stalls the whole pipeline behind it. macOS coverage
+    # lives in macos.yml, which runs when a runner is free and never blocks a release.
     name: ${{ matrix.os }} (unit + agent import)
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        os: [windows-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

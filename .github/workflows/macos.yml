@@ -1,0 +1,37 @@
+name: macOS
+
+# Kept out of the deploy path on purpose. `tests.yml` is a dependency of the deploy job, and
+# macos-latest runners are frequently queued for tens of minutes — which stalled releases behind a
+# check that cannot even affect the server (the server is Linux; macOS matters for the *client*).
+#
+# So: same tests, separate workflow, never blocking. When a runner is free it still reports, and a
+# genuine macOS regression shows up here rather than silently disappearing.
+#
+# Scheduled as well as event-driven, so macOS coverage does not go stale just because nobody opened
+# a PR that week.
+
+on:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 4 * * 1"
+
+jobs:
+  macos:
+    name: macOS (unit + agent import)
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install ".[dev]"
+      - name: Unit tests
+        run: pytest tests/unit -q
+      - name: Platform degradation is reported, not hidden
+        run: python tools/smoke_phase1.py --seconds 2
