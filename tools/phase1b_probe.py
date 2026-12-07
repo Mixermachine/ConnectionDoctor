@@ -158,11 +158,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true", help="machine-readable output")
     args = parser.parse_args(argv)
 
-    # One gitignored `.env` instead of a token in shell history. Never logged, never echoed.
+    # Local operator credentials only: `.env.local`, never `.env` (that one is the server's).
     try:
         from dotenv import load_dotenv
 
-        load_dotenv(".env")
+        load_dotenv(".env.local")
     except ImportError:
         pass
     if not args.token:
@@ -171,7 +171,7 @@ def main(argv: list[str] | None = None) -> int:
         args.token = _os.environ.get("CD_DEVICE_TOKEN") or _os.environ.get("CD_CLI_TOKEN")
     if not args.token:
         parser.error(
-            "no device token: pass --token, or set CD_DEVICE_TOKEN in .env "
+            "no device token: pass --token, or set CD_DEVICE_TOKEN in .env.local "
             "(mint one with: python -m src.cli client-create --label owner-laptop)"
         )
 

@@ -40,17 +40,18 @@ and no admin token exists yet, rotate it and restart the pod:
 
 
 def _load_env() -> None:
-    """Load `.env` from the working directory, if python-dotenv is available.
+    """Load `.env.local` - operator credentials, never server config.
 
-    Convenience, not security: it means the token lives in one gitignored file instead of in shell
-    history. `load_dotenv` does not override variables that are already set, so an explicit
+    Deliberately NOT `.env`: that file is the server's (config/settings.py, CD_* settings). Keeping
+    the two apart means an operator secret can never become a server setting, and the server can
+    never read a credential. `load_dotenv` does not override already-set variables, so an explicit
     `--token` or an exported variable still wins.
     """
     try:
         from dotenv import load_dotenv
     except ImportError:  # pragma: no cover - dotenv is a declared dependency
         return
-    load_dotenv(".env")
+    load_dotenv(".env.local")
 
 
 def _base_url(args: argparse.Namespace) -> str:
