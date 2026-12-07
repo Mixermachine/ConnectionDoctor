@@ -28,6 +28,7 @@ from src.state import STATE
 from src.storage.db import init_db
 from src.storage.writer import Writer
 from src.udp.pinning import PinTable
+from src.udp.echo import EchoSender
 from src.udp.receiver import Ingest, ReceiverLoop
 from src.udp.rings import RingSet
 
@@ -143,12 +144,19 @@ class Server:
             )
 
         if settings.udp_enabled:
+            # The downlink shares the ingest sockets (same source port, no second bind). It is
+            # constructed before the loop so `Ingest` can queue replies from the moment the first
+            # session is accepted.
+            self.echo = EchoSender(state=STATE, max_hz=settings.echo_max_hz)
+            self.ingest.echo = self.echo
+            STATE.register_depth("echo_queue", lambda: float(self.echo.depth))
             self.receiver = ReceiverLoop(
                 ingest=self.ingest,
                 host=settings.udp_host,
                 port=settings.udp_port,
                 v6_enabled=settings.udp_v6_enabled,
                 rcvbuf=settings.udp_rcvbuf,
+                echo=self.echo,
             )
             try:
                 self.receiver.start()

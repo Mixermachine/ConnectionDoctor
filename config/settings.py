@@ -103,6 +103,12 @@ class Settings(BaseSettings):
     # (plan §6) — a counter nobody has ever seen increment is not a wired counter.
     udp_rcvbuf: int = 8 * 1024 * 1024
 
+    # -- downlink (echo) -------------------------------------------------------
+    # Replies per second per family, for the ECHO path. A ceiling exists so the measurement server
+    # can never become an amplifier: it replies at most once per accepted request, and never faster
+    # than this.
+    echo_max_hz: float = 200.0
+
     # -- storage ---------------------------------------------------------------
     data_dir: Path = Path("data")
     db_busy_timeout_ms: int = 10000

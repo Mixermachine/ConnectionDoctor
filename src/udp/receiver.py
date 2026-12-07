@@ -86,6 +86,7 @@ class Ingest:
         ledger: Any | None = None,
         replay_window: int = 4096,
         on_source_change: Callable[..., None] | None = None,
+        echo: Any | None = None,
     ) -> None:
         self.service = service
         self.rings = rings
@@ -95,6 +96,7 @@ class Ingest:
         self.ledger = ledger
         self.replay_window_size = replay_window
         self.on_source_change = on_source_change
+        self.echo = echo
         self.stats = IngestStats()
         self._sessions: dict[int, _SessionIngest] = {}
         self.instruments: dict[str, ReceiveInstruments] = {}
@@ -261,6 +263,22 @@ class Ingest:
         self.stats.accepted += 1
         self.state.incr("accepted_total")
 
+        # 9. Close the loop, if this stream is echo-enabled. This is a *queue append*: no syscall,
+        #    no allocation beyond one slot. The receive path's promise (no I/O) still holds, and
+        #    the reply leaves from this very socket later, from the loop's drain step.
+        if self.echo is not None and self.echo.closed is False:
+            policy = _echo_policy_for(session, pkt.stream_id)
+            if policy == "none":
+                self.echo.suppress()
+            else:
+                self.echo.offer(
+                    family=family,
+                    addr=addr,
+                    pkt=pkt,
+                    key=entry.key,
+                    rx_rt_ns=rx_rt_ns,
+                )
+
     def session_report(self, session_id: int) -> dict[str, Any]:
         """What the server has actually observed for one session, per stream and family.
 
@@ -314,6 +332,14 @@ class Ingest:
             "instruments": [i.report() for i in self.instruments.values()],
         }
 
+def _echo_policy_for(session: Any, stream_id: int) -> str:
+    """Resolve a stream's echo policy. Unknown stream ⇒ no echo, never a guess."""
+    for stream in getattr(session, "streams", ()) or ():
+        if stream.stream_id == stream_id:
+            return stream.echo_policy or "all"
+    return "none"
+
+
 class ReceiverLoop:
     """Owns the sockets, the readiness callbacks, and the drain loop.
 
@@ -335,8 +361,10 @@ class ReceiverLoop:
         v6_enabled: bool = True,
         mode: str = "auto",
         rcvbuf: int | None = None,
+        echo: Any | None = None,
     ) -> None:
         self.ingest = ingest
+        self.echo = echo
         self.host = host
         self.port = port
         self.v6_enabled = v6_enabled
@@ -366,6 +394,12 @@ class ReceiverLoop:
                 )
             except OSError as exc:
                 log.warning("IPv6 UDP socket unavailable: %s", exc)
+
+        # The echo sender borrows these exact sockets: same source port, no second bind, and no
+        # SO_REUSEPORT (which would split *incoming* datagrams with a socket nobody reads).
+        if self.echo is not None:
+            for rx in self.sockets:
+                self.echo.attach(rx.family_name, rx.sock)
 
         for rx in self.sockets:
             self.ingest.instruments.setdefault(
@@ -431,6 +465,11 @@ class ReceiverLoop:
                 continue
             self.datagrams += 1
             self.ingest.handle(data, addr, rx.family_name, rx_rt_ns, cum, rx_socket=rx)
+            self._drain_echo()
+
+    def _drain_echo(self) -> None:
+        if self.echo is not None:
+            self.echo.drain()
 
     def _on_readable(self, rx: RxSocket) -> None:
         """Drain until EAGAIN. Called from the event loop, never from a thread."""
@@ -451,6 +490,9 @@ class ReceiverLoop:
             drained += 1
             self.ingest.handle(data, addr, rx.family_name, rx_rt_ns, cum, rx_socket=rx)
         self.max_drain_per_call = max(self.max_drain_per_call, drained)
+        # Replies trail requests by microseconds, on the same socket, after the batch -- never
+        # interleaved with receiving, so the ingest ordering above is untouched.
+        self._drain_echo()
 
     def pump(self, timeout: float = 0.0) -> int:
         """Drain every socket synchronously. Used by tests and by the threaded mode's safety net."""
@@ -467,9 +509,14 @@ class ReceiverLoop:
                 drained += 1
                 self.datagrams += 1
                 self.ingest.handle(data, addr, rx.family_name, rx_rt_ns, cum, rx_socket=rx)
+        self._drain_echo()
         return drained
 
     def stop(self) -> None:
+        if self.echo is not None:
+            # A stopped session gets no replies; anything queued is counted, not silently lost.
+            self.echo.close()
+            self.echo.detach_all()
         if self._stop is not None:
             self._stop.set()
         if self._loop is not None and self.mode == "selector":
