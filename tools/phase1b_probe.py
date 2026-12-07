@@ -147,33 +147,12 @@ def _emit(line: str) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Phase 1b external reachability probe")
     parser.add_argument("--server", default="https://doctor.9d3.de")
-    parser.add_argument(
-        "--token",
-        help="device token (scope=request). Falls back to CD_DEVICE_TOKEN / CD_CLI_TOKEN, "
-             "which is how `.env` supplies it",
-    )
+    parser.add_argument("--token", required=True, help="device token (scope=request)")
     parser.add_argument("--pause", type=float, default=120.0,
                         help="seconds of silence for the mapping-survival test")
     parser.add_argument("--burst", type=int, default=25)
     parser.add_argument("--json", action="store_true", help="machine-readable output")
     args = parser.parse_args(argv)
-
-    # Local operator credentials only: `.env.local`, never `.env` (that one is the server's).
-    try:
-        from dotenv import load_dotenv
-
-        load_dotenv(".env.local")
-    except ImportError:
-        pass
-    if not args.token:
-        import os as _os
-
-        args.token = _os.environ.get("CD_DEVICE_TOKEN") or _os.environ.get("CD_CLI_TOKEN")
-    if not args.token:
-        parser.error(
-            "no device token: pass --token, or set CD_DEVICE_TOKEN in .env.local "
-            "(mint one with: python -m src.cli client-create --label owner-laptop)"
-        )
 
     host = args.server.split("//", 1)[-1].split("/", 1)[0].split(":")[0]
     base = args.server.rstrip("/")
