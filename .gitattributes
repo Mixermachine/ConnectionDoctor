@@ -1,0 +1,7 @@
+* text=auto eol=lf
+
+# Never let a binary asset be "helpfully" normalised
+*.png binary
+*.gif binary
+*.jpg binary
+*.sqlite3 binary
