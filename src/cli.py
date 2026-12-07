@@ -23,6 +23,22 @@ import urllib.request
 from typing import Any
 
 
+_NO_TOKEN_HELP = """no admin token given.
+
+This is the PLAINTEXT token whose sha256 is stored in CD_BOOTSTRAP_ADMIN_SHA256, not the
+hash itself. Supply it as --token '<token>', or via CD_CLI_TOKEN / CD_BOOTSTRAP_TOKEN.
+
+In the pod neither variable is set: the Secret holds only the hash. If the plaintext is lost
+and no admin token exists yet, rotate it and restart the pod:
+
+  NEW=$(openssl rand -base64 32 | tr -d '\\n')
+  SHA=$(printf '%s' "$NEW" | sha256sum | cut -d' ' -f1)
+  kubectl -n connectiondoctor patch secret connectiondoctor-secrets \\
+    --type merge -p '{"stringData":{"CD_BOOTSTRAP_ADMIN_SHA256":"'"$SHA"'"}}'
+  kubectl -n connectiondoctor rollout restart deploy/connectiondoctor
+  echo "NEW TOKEN: $NEW"      # store it now: it is not recoverable"""
+
+
 def _base_url(args: argparse.Namespace) -> str:
     if args.url:
         return args.url.rstrip("/")
@@ -40,9 +56,7 @@ def _token(args: argparse.Namespace, *, required: bool = True) -> str | None:
         if env:
             token = env
     if required and not token:
-        raise SystemExit(
-            "no admin token: pass --token, or set CD_CLI_TOKEN / CD_BOOTSTRAP_TOKEN"
-        )
+        raise SystemExit(_NO_TOKEN_HELP)
     return token
 
 

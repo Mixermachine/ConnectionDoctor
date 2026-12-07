@@ -83,3 +83,38 @@ async def test_cross_site_write_is_refused() -> None:
 async def test_no_route_returns_404_not_a_traceback(client: TestClient) -> None:
     resp = await client.get("/api/does-not-exist")
     assert resp.status == 404
+
+
+async def test_root_serves_a_status_page_not_a_404(client: TestClient) -> None:
+    """A deployed diagnostic server must not answer 404 at its own root.
+
+    It looked "not live" in a browser purely because only `/health` and `/api/status` were routed.
+    """
+    resp = await client.get("/")
+    assert resp.status == 200
+    assert resp.content_type == "text/html"
+    body = await resp.text()
+    assert "ConnectionDoctor" in body
+    # State must be stated in words, not implied by colour alone.
+    assert "CLOSED" in body or "ARMED" in body
+    assert "/health" in body and "/api/status" in body
+
+
+async def test_root_page_carries_no_secrets_and_no_javascript(client: TestClient) -> None:
+    body = await (await client.get("/")).text()
+    assert "<script" not in body.lower(), "the page must work with JavaScript disabled"
+    for forbidden in ("secret", "token", "key="):
+        assert forbidden not in body.lower()
+
+
+async def test_stylesheet_is_served_from_the_same_origin(client: TestClient) -> None:
+    resp = await client.get("/static/style.css")
+    assert resp.status == 200
+    assert resp.content_type == "text/css"
+    assert b"--accent" in await resp.read()
+
+
+async def test_static_endpoint_refuses_traversal_and_unknown_types(client: TestClient) -> None:
+    for path in ("/static/..%2Fsettings.py", "/static/pages.py", "/static/style.cssx"):
+        resp = await client.get(path)
+        assert resp.status == 404, path

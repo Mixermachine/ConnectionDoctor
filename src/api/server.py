@@ -9,10 +9,41 @@ from __future__ import annotations
 import time
 from typing import Any
 
+from pathlib import Path
+
 from aiohttp import web
 
+from src.api.pages import render_status_page
 from src.api.security_policy import origin_guard, security_headers, server_header_scrub
 from src.state import STATE
+
+
+_STATIC_DIR = Path(__file__).with_name("static")
+_STATIC_TYPES = {".css": "text/css", ".svg": "image/svg+xml"}
+
+
+async def index(_request: web.Request) -> web.Response:
+    """The root page. Server-rendered, so it is correct on load with no JavaScript and no fetch."""
+    body = render_status_page(STATE.snapshot())
+    response = web.Response(text=body, content_type="text/html", charset="utf-8")
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+async def static_file(request: web.Request) -> web.Response:
+    """Serve the stylesheet from the same origin (the CSP forbids inline styles)."""
+    name = request.match_info["name"]
+    # Whitelist by extension and reject any path traversal: this endpoint is unauthenticated.
+    if "/" in name or "\\" in name or ".." in name:
+        raise web.HTTPNotFound()
+    path = _STATIC_DIR / name
+    if path.suffix not in _STATIC_TYPES or not path.is_file():
+        raise web.HTTPNotFound()
+    return web.Response(
+        body=path.read_bytes(),
+        content_type=_STATIC_TYPES[path.suffix],
+        headers={"Cache-Control": "public, max-age=300"},
+    )
 
 
 async def health(_request: web.Request) -> web.Response:
@@ -39,6 +70,8 @@ def create_app(routes: list[tuple[str, str, web.Handler]] | None = None) -> web.
     module; Phase 0 supplies none beyond the two built-ins.
     """
     app = web.Application(middlewares=[server_header_scrub, security_headers, origin_guard])
+    app.router.add_get("/", index)
+    app.router.add_get("/static/{name}", static_file)
     app.router.add_get("/health", health)
     app.router.add_get("/api/status", status)
     for method, path, handler in routes or ():
