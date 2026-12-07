@@ -95,10 +95,10 @@ structure (see §4.7).
               home LAN: Windows client                              161.97.177.220 (k3s node)
 ┌──────────────────────────────────────────┐        ┌──────────────────────────────────────────┐
 │ connectiondoctor-agent (Win/macOS/Linux) │        │ Ingress (Traefik+cert-manager) :443 →     │
-│  ├─ sender child  (separate process)     │        │            Service :8080                  │
+│  ├─ sender child  (separate process)     │        │            Service :8180                  │
 │  │   • UDP v4 + v6 sockets (persistent)  │──UDP──►│ pod (hostNetwork, nodeSelector)           │
 │  │   • monotonic pacer, seq/ts per pkt   │◄─echo──│  :8443/udp  raw socket + cmsg timestamps  │
-│  │   • send ledger (seq,perf_counter_ns) │        │  :8080/tcp  aiohttp: API + dashboard      │
+│  │   • send ledger (seq,perf_counter_ns) │        │  :8180/tcp  aiohttp: API + dashboard      │
 │  ├─ receiver child (separate process)    │◄─echo──│  relay: rx order index → echo same bytes  │
 │  │   • QPC recv ts, recv ledger          │        │  writer thread → SQLite(WAL) + JSONL.gz   │
 │  ├─ control loop 1 Hz                    │──TCP──►│  aggregator 1 Hz: loss/jitter/gaps/attrib │
@@ -124,7 +124,8 @@ Server tasks (one asyncio loop, plus one writer thread):
    pinned tuple with a 24-byte echo trailer (§4.1). No batch delay, no reordering by default.
 3. **Aggregator** (1 Hz) — loss/jitter/gap events/buckets; enqueues to writer; computes
    attribution when a gap closes.
-4. **HTTP** (:8080) — dashboard, REST, `/health`, `/api/clock`, `/api/ping`.
+4. **HTTP** (:8180, **internal only** -- never a public URL; Traefik fronts it on :443) --
+   dashboard, REST, `/health`, `/api/clock`, `/api/ping`.
 5. **No separate downlink pacer.** T2 is served by the echo itself (§4.5): the reply *is* the
    server-originated stream, and it goes only to the pinned tuple.
 6. **Maintenance** — retention, session expiry, 1 Hz realtime↔monotonic calibration sampler.
@@ -844,7 +845,7 @@ after a 120 s pause, `doctor.9d3.de` serves HTTPS with a valid cert, and the pod
 source address is the CGNAT exit (v4) vs the owner's native prefix (v6).
 Prerequisites: AAAA published on the wildcard (**done, verified** — §0); node IPv6 routable (**done**);
 **the host firewall's UDP-443 and UDP-policy state read and recorded** (three cases in §7a — this is a
-verification, not necessarily a change), plus `8080/tcp` only if the probe proves it is needed; the §7a
+verification, not necessarily a change), plus `8180/tcp` only if the probe proves it is needed; the §7a
 host prerequisites
 re-checked, including that the v6 `*:443` listener survives a node reboot. Deviations are recorded explicitly, never papered over.
 
@@ -1061,7 +1062,7 @@ with `--create-namespace`.
 
 | Delta | Why |
 |---|---|
-| `templates/udp-service.yaml`, rendered **only** when `service.udp.exposure=loadBalancer` (own name, own `udp:` values block; no `hostPort` in hostNetwork mode) | Traefik cannot carry UDP; must not inherit `service.port: 8080`. In the default hostNetwork mode a Service is unnecessary, so it is not rendered |
+| `templates/udp-service.yaml`, rendered **only** when `service.udp.exposure=loadBalancer` (own name, own `udp:` values block; no `hostPort` in hostNetwork mode) | Traefik cannot carry UDP; must not inherit `service.port: 8180`. In the default hostNetwork mode a Service is unnecessary, so it is not rendered |
 | `hostNetwork: true`, `dnsPolicy: ClusterFirstWithHostNet`, `nodeSelector`, `fsGroup: 10001` | D4 — true source tuple for T3; `fsGroup` because a non-root uid must write the `local-path` PVC |
 | `service.udp.exposure: hostNetwork \| loadBalancer`, `externalTrafficPolicy: Local` (only ever `Local`), optional `loadBalancerIP` | Documented fallback path; `Cluster` is explicitly forbidden in comments |
 | `containerPort` 8443/udp (value: `service.udp.port`, default 8443); `hostPort` only in the LB fallback | Exposure |
@@ -1082,7 +1083,7 @@ measurement, and both would look like a network fault.
 | `net.ipv4.ip_unprivileged_port_start=0` persisted in `/etc/sysctl.d/99-traefik-ports.conf` | Traefik runs as uid 65532; Kubernetes cannot grant `NET_BIND_SERVICE` to non-root, so it cannot bind :80/:443 | `sysctl net.ipv4.ip_unprivileged_port_start` → `0`; pod not in CrashLoopBackOff |
 | DNS: wildcard `A` + `AAAA` → this node, nothing per project | All subdomain management lives in Traefik | `dig +short AAAA doctor.9d3.de @1.1.1.1` matches the node's v6 |
 | **One dedicated UDP port** (`service.udp.port`, default 8443) permitted on v4 **and** v6 | The socket lives in the host network namespace (§2: servicelb has no v6 socket, so `hostNetwork` is required for the dual-stack differential — that is the instrument's primary hypothesis test), so the port is a **node** port and the bind is **exclusive**. A number another project already uses is therefore a real hazard: the first binder wins and the second crash-loops. A closing failure of `bind` is worse than an open port. The existing projects all use **TCP** 443/80 — different protocol, no socket conflict, and it proves nothing about UDP | `sudo ss -lunp \| grep -w <port>` → nothing bound; `sudo ufw allow <port>/udp` (v4 **and** v6 rules); `sudo ufw status \| grep '<port>/udp'`; and record whether ufw is even active (`sudo ufw status \| head -1`) and `grep -i '^IPV6' /etc/default/ufw` |
-| `ufw allow 8080/tcp` (both families) — **verify before adding** | With Traefik on `hostNetwork` it may reach the app as a **node** port, so ufw INPUT could apply. Whether locally-generated traffic from the ingress pod to a hostNetwork endpoint trips INPUT on this kernel is an empirical question, not a certainty | Phase 1b tries without it; add the rule only if `https://<host>/health` is unreachable, and record which way it went |
+| **No** public port for the API. `8180/tcp` is the pod's internal listener only | Users reach the API exclusively through Traefik on :443; 8180 appears in no URL, no client config and no firewall rule unless something proves it necessary. With Traefik on `hostNetwork` the hop is node-local, so ufw INPUT normally does not apply -- but "normally" is not a measurement | Phase 1b tries without a rule; if `https://<host>/health` is unreachable while the pod is healthy, add `ufw allow 8180/tcp` and record that it was needed |
 | Our pod uses `hostNetwork` too | With `hostNetwork`, a declared `containerPort` **is a host port** for scheduling and binding. Traefik declares 80, 443 **and 8080** (its `traefik` entrypoint), so 8080 is not available to us | Our ports are **8180/tcp** (API, node-internal, reached by Traefik) and 8443/udp (measurement, unprivileged so a lost sysctl breaks ingress only — never both at once). `tools/check_render.py` refuses a chart that puts the API back on 8080 |
 
 `docs/runbook.md` carries this list as a pre-deploy checklist, and Phase 7's gate re-verifies it after a
@@ -1372,7 +1373,7 @@ Should-fix adopted across the plan: `no-stall-observed` now needs ≥ 99.9 % hea
 `stream_id` pre-allocated with a spare per mode; key delivery via `GET /api/requests/{request_id}`;
 `403 mode_not_granted`; `SO_RXQ_OVFL` + `/proc/net/udp` named correctly; defined thresholds for
 `server_hold_high`, `ws_frame_timeout` and idle windows; recv ledger uploaded **on gap close**;
-`CD_ADMIT_ALL=1` named for the 1b spike and a curl-arm recipe for Phase 3; ufw **8080** added because
+`CD_ADMIT_ALL=1` named for the 1b spike and a curl-arm recipe for Phase 3; the API port is **8180**, internal only, because
 hostNetwork puts Traefik's hop in INPUT; the LB fallback labelled **IPv4-only**; client UI's read-only
 claim narrowed to "no socket to the measurement server" (network checks arrive pre-computed); recovery and a reconnect are now distinct events.
 
