@@ -487,6 +487,9 @@ class ReceiverLoop:
 
     def report(self) -> dict[str, Any]:
         return {
+            # Which receive path is actually running: `selector` is the deployment path, `thread` is
+            # the Windows fallback. Reporting it beats letting an operator guess from the platform.
+            "mode": self.mode,
             "sockets": [
                 {
                     "family": r.family_name,

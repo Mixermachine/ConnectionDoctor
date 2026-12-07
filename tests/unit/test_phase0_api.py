@@ -118,3 +118,38 @@ async def test_static_endpoint_refuses_traversal_and_unknown_types(client: TestC
     for path in ("/static/..%2Fsettings.py", "/static/pages.py", "/static/style.cssx"):
         resp = await client.get(path)
         assert resp.status == 404, path
+
+
+def test_status_page_reports_the_receive_mode_it_is_actually_using() -> None:
+    """'unknown' is a claim. If the server knows it runs the selector path, the page must say so."""
+    from src.api.pages import render_status_page
+
+    body = render_status_page(
+        {
+            "version": "0.1.0",
+            "uptime_s": 90.0,
+            "admission_state": "closed",
+            "components": {
+                "receive": {
+                    "receiver": {"mode": "selector", "datagrams": 0},
+                    "instruments": [
+                        {"family": "v4", "rxq_available": True, "rx_clock_source": "kernel_rt"},
+                        {"family": "v6", "rxq_available": False, "rx_clock_source": "userspace"},
+                    ],
+                },
+                "writer": {"written": 0, "errors": 0, "depth": 0},
+            },
+        }
+    )
+    assert "selector" in body
+    assert "drops visible" in body          # v4 has the kernel counter
+    assert "drops unknown" in body          # v6 does not, and must not be called clean
+
+
+def test_status_page_says_so_when_no_socket_is_bound() -> None:
+    from src.api.pages import render_status_page
+
+    body = render_status_page(
+        {"version": "0.1.0", "uptime_s": 1.0, "admission_state": "closed", "components": {}}
+    )
+    assert "no socket bound" in body
