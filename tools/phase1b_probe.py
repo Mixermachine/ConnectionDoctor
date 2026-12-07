@@ -146,13 +146,37 @@ def _emit(line: str) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Phase 1b external reachability probe")
-    parser.add_argument("--server", default="https://doctor.9d3.de")
-    parser.add_argument("--token", required=True, help="device token (scope=request)")
+    parser.add_argument(
+        "--server",
+        help="base URL; defaults to CD_CLIENT_URL, else https://doctor.9d3.de",
+    )
+    parser.add_argument(
+        "--token", help="device token (scope=request); defaults to CD_DEVICE_TOKEN from .env"
+    )
     parser.add_argument("--pause", type=float, default=120.0,
                         help="seconds of silence for the mapping-survival test")
     parser.add_argument("--burst", type=int, default=25)
     parser.add_argument("--json", action="store_true", help="machine-readable output")
     args = parser.parse_args(argv)
+
+    # Local client config from .env in the working directory: CD_CLIENT_URL, CD_DEVICE_TOKEN.
+    # Never logged. An exported variable or an explicit flag still wins.
+    try:
+        from dotenv import load_dotenv
+
+        load_dotenv(".env")
+    except ImportError:
+        pass
+    if not args.server:
+        import os as _os
+
+        args.server = _os.environ.get("CD_CLIENT_URL") or "https://doctor.9d3.de"
+    if not args.token:
+        import os as _os
+
+        args.token = _os.environ.get("CD_DEVICE_TOKEN")
+    if not args.token:
+        parser.error("no device token: paste it as CD_DEVICE_TOKEN in .env, or pass --token")
 
     host = args.server.split("//", 1)[-1].split("/", 1)[0].split(":")[0]
     base = args.server.rstrip("/")

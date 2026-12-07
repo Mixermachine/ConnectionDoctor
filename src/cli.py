@@ -39,9 +39,27 @@ and no admin token exists yet, rotate it and restart the pod:
   echo "NEW TOKEN: $NEW"      # store it now: it is not recoverable"""
 
 
+def _load_client_env() -> None:
+    """Read the local client config from `.env` in the working directory.
+
+    Client keys only -- CD_CLIENT_URL, CD_BOOTSTRAP_TOKEN, CD_DEVICE_TOKEN. The server reads the
+    same filename for its own CD_* settings (config/settings.py) and ignores unknown keys, so the
+    two do not collide. `load_dotenv` never overrides an exported variable, so the environment and
+    --url/--token still win.
+    """
+    try:
+        from dotenv import load_dotenv
+    except ImportError:  # pragma: no cover - dotenv is a declared dependency
+        return
+    load_dotenv(".env")
+
+
 def _base_url(args: argparse.Namespace) -> str:
     if args.url:
         return args.url.rstrip("/")
+    remote = os.environ.get("CD_CLIENT_URL")
+    if remote:
+        return remote.rstrip("/")
     host = os.environ.get("CD_CLI_HOST", "127.0.0.1")
     # 8180, matching the server default: 8080 on the deployment node belongs to Traefik.
     port = os.environ.get("CD_API_PORT", "8180")
@@ -198,7 +216,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="python -m src.cli",
         description="ConnectionDoctor operator CLI (talks to the local API)",
     )
-    parser.add_argument("--url", help="base URL, e.g. http://127.0.0.1:8080")
+    parser.add_argument("--url", help="base URL (else CD_CLIENT_URL / CD_CLI_HOST+CD_API_PORT)")
     parser.add_argument("--token", help="admin token (else CD_CLI_TOKEN / CD_BOOTSTRAP_TOKEN)")
     parser.add_argument("--timeout", type=float, default=10.0)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -253,6 +271,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    _load_client_env()
     parser = build_parser()
     args = parser.parse_args(argv)
     return int(args.func(args))
