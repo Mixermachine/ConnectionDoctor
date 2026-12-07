@@ -162,7 +162,7 @@ class Server:
         # a documented consequence rather than a silent one.
         import secrets
 
-        log.warning("no CD_HMAC_SECRET: using an ephemeral master key for this process")
+        log.warning("CD_HMAC_SECRET is unset - using an ephemeral master key for this process")
         return secrets.token_bytes(32)
 
     def _on_source_change(self, pkt, pin) -> None:
@@ -270,7 +270,12 @@ class Server:
                 self.counters.add_samples(
                     session_id=session_id, stream_id=stream_id, family=family, samples=samples
                 )
-            self.counters.flush(before_s=int(time.time()) + 1)
+            pending_before = self.counters.pending()
+            n = self.counters.flush(before_s=int(time.time()) + 1)
+            log.info(
+                "final counter flush: pending=%s flushed_rows=%d ring_depth=%d",
+                pending_before, n, self.rings.depth(),
+            )
             self.ledger.flush(before_s=int(time.time()) + 1)
         except Exception:
             log.exception("final drain failed")
@@ -286,7 +291,12 @@ class Server:
 
     async def run(self) -> None:
         loop = asyncio.get_running_loop()
-        for sig in (signal.SIGTERM, signal.SIGINT):
+        # SIGBREAK is the only graceful stop Windows can deliver to a console process (there is no
+        # SIGTERM), so a controlled shutdown must be able to arrive that way.
+        handled = [signal.SIGTERM, signal.SIGINT]
+        if hasattr(signal, "SIGBREAK"):
+            handled.append(signal.SIGBREAK)
+        for sig in handled:
             try:
                 loop.add_signal_handler(sig, self._stop.set)
             except (NotImplementedError, AttributeError, ValueError):

@@ -273,3 +273,35 @@ def test_writer_reports_a_bad_statement_instead_of_dying(db_path: str) -> None:
         assert repo.session(22) is not None
     finally:
         repo.close()
+
+
+def test_a_late_sample_adds_to_a_bucket_instead_of_replacing_it(db_path: str) -> None:
+    """The concrete bug: 50 received packets became 40 because a late sample replaced the row.
+
+    Under-counting received packets is indistinguishable from loss, and this instrument's whole
+    purpose is to distinguish loss from everything else.
+    """
+    conn = connect(db_path)
+    try:
+        execute_many(
+            conn,
+            [
+                q_insert_session(
+                    session_id=31, client_id=None, device_label="d", modes=["audio"],
+                    duration_s=60, byte_budget=1, bytes_estimate=1, remote_addr=None,
+                    client_version=None, grant_id=None,
+                ),
+                q_insert_bucket(
+                    row={"session_id": 31, "stream_id": 1, "direction": "up", "family": "v4",
+                         "bucket_ts": 100, "rx": 40, "expected": 0, "ring_dropped": 0}
+                ),
+                q_insert_bucket(
+                    row={"session_id": 31, "stream_id": 1, "direction": "up", "family": "v4",
+                         "bucket_ts": 100, "rx": 10, "expected": 0, "ring_dropped": 0}
+                ),
+            ],
+        )
+        row = conn.execute("SELECT rx FROM buckets_1s WHERE bucket_ts = 100").fetchone()
+        assert row["rx"] == 50, "a late sample arrived and was added, not substituted"
+    finally:
+        conn.close()

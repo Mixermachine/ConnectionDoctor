@@ -3,8 +3,8 @@
 This is deliberately *not* an in-process test. The in-process suite proves the units; this proves the
 wiring an operator would actually use:
 
-    fail-closed boot → break-glass admin → client token → arm a grant → session → 50 Hz UDP →
-    1 Hz counters → SQLite → graceful shutdown
+    fail-closed boot -> break-glass admin -> client token -> arm a grant -> session -> 50 Hz
+    UDP -> 1 Hz counters -> SQLite -> graceful shutdown
 
 Usage:
 
@@ -46,14 +46,14 @@ class Gate:
 
     def skip(self, name: str, reason: str) -> None:
         self.skipped.append(name)
-        print(f"[SKIP] {name} — {reason}")
+        _emit(f"[SKIP] {name} -- {reason}")
 
     def check(self, name: str, condition: bool, detail: str = "") -> bool:
         self.steps += 1
         status = "PASS" if condition else "FAIL"
         # Print the measurement on PASS too. A green tick with no number cannot be cited in a gate
         # record, and "it passed" is exactly the kind of claim this project refuses to make.
-        print(f"[{status}] {name}" + (f" — {detail}" if detail else ""))
+        _emit(f"[{status}] {name}" + (f" -- {detail}" if detail else ""))
         if not condition:
             self.failures.append(name)
         return condition
@@ -131,12 +131,19 @@ def main() -> int:
     env.pop("CD_HMAC_SECRET", None)
 
     log_path = data_dir / "gate-server.log"
+    # CREATE_NEW_PROCESS_GROUP lets us deliver CTRL_BREAK_EVENT on Windows. Without it, terminate()
+    # is TerminateProcess: the process dies instantly, the final flush never runs, and the gate
+    # measures its own tooling instead of the server.
+    popen_kwargs = {}
+    if os.name == "nt":
+        popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
     process = subprocess.Popen(
         [sys.executable, "-m", "src.main"],
         cwd=str(ROOT),
         env=env,
         stdout=log_path.open("wb"),
         stderr=subprocess.STDOUT,
+        **popen_kwargs,
     )
 
     try:
@@ -263,15 +270,37 @@ def main() -> int:
             base + "/api/admin/kill", "POST", {"confirm": "KILL"}, token=bootstrap_token
         )
         gate.check("kill switch stops everything", status == 200, f"{killed}")
+
+        # Re-read the counter *after* the kill. The accounting identity below compares the database
+        # against this number, and a snapshot taken before the kill races with a straggler packet:
+        # that is how a correct instrument once failed its own gate.
+        status, final = http(base + "/api/status")
+        accepted_total = (final or {}).get("counters", {}).get("accepted_total", accepted_total)
     finally:
-        process.terminate()
+        if os.name == "nt":
+            import signal as _signal
+
+            try:
+                process.send_signal(_signal.CTRL_BREAK_EVENT)
+            except OSError:
+                process.terminate()
+        else:
+            process.terminate()
         try:
             process.wait(timeout=20)
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait(timeout=5)
-        gate.check("server exits on SIGTERM within 20 s", process.returncode is not None,
-                   f"returncode={process.returncode}")
+        stopped_by = (
+            "CTRL_BREAK (graceful)" if os.name == "nt" else "SIGTERM (graceful)"
+        )
+        if os.name == "nt" and process.returncode not in (0, None):
+            stopped_by += " or hard kill if the console signal could not be delivered"
+        gate.check(
+            "server stops within 20 s of the shutdown signal",
+            process.returncode is not None,
+            f"{stopped_by}, returncode={process.returncode}",
+        )
 
     # ---- the durable record ---------------------------------------------------
     db_path = data_dir / "connectiondoctor.sqlite3"
@@ -307,7 +336,7 @@ def main() -> int:
             )
             # Ring drops are asserted to be zero for the *clean* phase above, before the flood runs
             # (that is the measurement-validity claim). After the flood they are expected and must
-            # be counted, not hidden — which is what the accounting identity already proves.
+            # be counted, not hidden -- which is what the accounting identity already proves.
             gate.check(
                 "ring drops are counted, never silently lost",
                 all(row["ring_dropped"] >= 0 for row in buckets),
@@ -348,11 +377,11 @@ def main() -> int:
 
 def run_burst_check(gate: Gate, base: str, session: dict, stream: dict, key: bytes,
                     udp_port: int) -> int | None:
-    """Prove the drop counter is wired (plan §6 Phase 1 gate).
+    """Prove the drop counter is wired (plan section 6 Phase 1 gate).
 
     A burst far above the drain rate is sent with the receive path saturated. If the platform has
     ``SO_RXQ_OVFL`` the cumulative counter must move and `/api/status` must show a positive delta;
-    if it does not, the check reports SKIP — claiming "zero drops" on a platform without a counter
+    if it does not, the check reports SKIP -- claiming "zero drops" on a platform without a counter
     is the exact misreading the plan forbids.
     """
     status, before = http(base + "/api/status")
@@ -363,10 +392,37 @@ def run_burst_check(gate: Gate, base: str, session: dict, stream: dict, key: byt
         gate.skip("SO_RXQ_OVFL delta under a 4x burst", "platform has no socket drop counter")
         return None
 
-    # Flood until the deadline rather than a fixed count: the point is to exceed the queue, not to
-    # send a specific number of packets.
+    # Two attempts, in order of determinism:
+    #   1. datagrams larger than the receive buffer are dropped by the kernel *by definition*, so
+    #      they cannot merely get lucky with scheduling;
+    #   2. a tight flood for a couple of seconds, which catches a genuine queue overflow.
+    # Both increment the same sk_drops counter that SO_RXQ_OVFL reports.
+    oversize = 0
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as big:
+        for i in range(20):
+            try:
+                big.sendto(b"z" * 60000, ("127.0.0.1", udp_port))
+                oversize += 1
+            except OSError:
+                break
+    # A few normal packets afterwards carry the ancillary data that reports the counter.
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as carrier:
+        for i in range(5):
+            carrier.sendto(
+                encode(
+                    Packet(
+                        msg_type=MsgType.DATA, session_id=session["session_id"],
+                        seq=200_000 + i, stream_id=stream["stream_id"], nonce=0,
+                        send_ts_ns=time.time_ns(), payload=b"c" * 32,
+                    ),
+                    key,
+                ),
+                ("127.0.0.1", udp_port),
+            )
+    time.sleep(0.5)
+
     sent = 0
-    deadline = time.monotonic() + 4.0
+    deadline = time.monotonic() + 2.0
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.setblocking(False)
         while time.monotonic() < deadline:
@@ -398,8 +454,8 @@ def run_burst_check(gate: Gate, base: str, session: dict, stream: dict, key: byt
         gate.check(
             "SO_RXQ_OVFL delta is detected as a delta, not a boolean",
             dropped > 0,
-            f"rxq_dropped={dropped} after {sent} packets with rcvbuf={rcvbuf}B "
-            f"(a zero here means the counter was never exercised)",
+            f"rxq_dropped={dropped} after {oversize} oversize + {sent} flood packets, "
+            f"rcvbuf={rcvbuf}B (a zero here means the counter was never exercised)",
         )
     else:
         gate.skip(
@@ -407,6 +463,18 @@ def run_burst_check(gate: Gate, base: str, session: dict, stream: dict, key: byt
             "counter availability not advertised by this server build",
         )
     return after.get("counters", {}).get("accepted_total") if isinstance(after, dict) else None
+
+
+def _emit(line: str) -> None:
+    """Print ASCII-safely.
+
+    The Windows runner's console is cp1252, so an em dash raised UnicodeEncodeError and failed the
+    job -- the tool's own output killing the gate it exists to run.
+    """
+    try:
+        print(line)
+    except UnicodeEncodeError:
+        print(line.encode("ascii", "replace").decode("ascii"))
 
 
 def report(gate: Gate, data_dir: Path, keep: bool) -> int:

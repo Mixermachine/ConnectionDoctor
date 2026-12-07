@@ -159,10 +159,26 @@ def q_set_session_state(
 
 
 def q_insert_bucket(*, row: dict[str, Any]) -> tuple[str, tuple[Any, ...]]:
-    """Insert one 1 s aggregate. Missing keys keep their column defaults."""
+    """Insert or **add to** one 1 s aggregate.
+
+    Additive on purpose. The rings are a 200 ms buffer, so a sample for second T can reach the
+    counter after T has already been flushed. With ``INSERT OR REPLACE`` that late sample replaced
+    the whole row — 50 received packets became 24, with nothing counted as dropped. Under-counting
+    is not a cosmetic error here: it is indistinguishable from loss, and this instrument exists to
+    distinguish loss from everything else.
+    """
     columns = list(row)
     placeholders = ",".join("?" * len(columns))
-    sql = f"INSERT OR REPLACE INTO buckets_1s ({','.join(columns)}) VALUES ({placeholders})"
+    addable = [c for c in ("rx", "ring_dropped") if c in row]
+    conflict = (
+        "ON CONFLICT(session_id, stream_id, direction, family, bucket_ts) DO UPDATE SET "
+        + ", ".join(f"{c} = buckets_1s.{c} + excluded.{c}" for c in addable)
+        + (", " if addable else "")
+        + "mode_measured = MAX(buckets_1s.mode_measured, excluded.mode_measured)"
+    )
+    sql = (
+        f"INSERT INTO buckets_1s ({','.join(columns)}) VALUES ({placeholders}) {conflict}"
+    )
     return sql, tuple(row[c] for c in columns)
 
 

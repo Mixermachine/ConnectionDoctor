@@ -117,6 +117,17 @@ class Ingest:
         self._sessions.pop(session_id, None)
 
     def forget_session(self, session_id: int) -> None:
+        """Stop accepting a session's traffic **without losing what already arrived**.
+
+        The ring is a 200 ms buffer. Deleting it with samples still inside silently discarded
+        measurements that had already been received and counted as `accepted` — the kill switch
+        destroyed evidence, which is precisely what plan §4.8 says it must not do. Anything pending
+        is moved into the 1 Hz counters first.
+        """
+        for (sid, stream_id, family), samples in self.rings.drain_session(session_id):
+            self.counters.add_samples(
+                session_id=sid, stream_id=stream_id, family=family, samples=samples
+            )
         self.untrack(session_id)
         self.rings.forget_session(session_id)
 

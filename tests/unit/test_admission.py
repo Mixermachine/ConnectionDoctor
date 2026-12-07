@@ -287,3 +287,42 @@ def test_hkdf_matches_rfc5869_test_case_1() -> None:
         "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf"
         "34007208d5b887185865"
     )
+
+
+# -- evidence retention ---------------------------------------------------------------
+
+def test_forgetting_a_session_flushes_its_pending_ring_samples() -> None:
+    """`kill` stops traffic; it must not destroy measurements that already arrived (plan §4.8)."""
+    from src.analysis.counters import BucketCounter
+    from src.udp.rings import RingSet, Sample
+    from src.udp.receiver import Ingest
+
+    class Writer:
+        def __init__(self):
+            self.rows = []
+
+        def submit(self, sql, params):
+            self.rows.append(params)
+
+    rings = RingSet()
+    counters = BucketCounter(writer=Writer())
+
+    class Service:
+        def session(self, _sid):  # pragma: no cover - not reached in this test
+            return None
+
+    ingest = Ingest(
+        service=Service(), rings=rings, pins=None, counters=counters, state=None, ledger=None
+    )
+    for seq in range(5):
+        rings.append(
+            7, 1, "v4",
+            Sample(seq=seq, rx_rt_ns=1_700_000_000_000_000_000, rx_mono_ns=0, send_ts_ns=0,
+                   size=200, flags=0, nonce=0, msg_type=1),
+        )
+    assert rings.depth() == 5
+
+    ingest.forget_session(7)
+
+    assert rings.depth() == 0, "the ring is emptied"
+    assert counters.pending()["pending_rx"] == 5, "but its samples are counted first"

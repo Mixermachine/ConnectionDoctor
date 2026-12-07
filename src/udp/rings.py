@@ -97,6 +97,19 @@ class RingSet:
         ring = self._rings.get((session_id, stream_id, family))
         return ring.dropped if ring else 0
 
+    def drain_session(self, session_id: int) -> list[tuple[tuple[int, int, str], list[Sample]]]:
+        """Remove and return every pending sample for one session.
+
+        Exists so that ending a session cannot discard measurements that were already received:
+        the ring is a 200 ms buffer, and everything in it is evidence.
+        """
+        drained: list[tuple[tuple[int, int, str], list[Sample]]] = []
+        for key in [k for k in self._rings if k[0] == session_id]:
+            batch = self._rings[key].drain()
+            if batch:
+                drained.append((key, batch))
+        return drained
+
     def forget_session(self, session_id: int) -> int:
         keys = [k for k in self._rings if k[0] == session_id]
         dropped = sum(self._rings[k].dropped for k in keys)

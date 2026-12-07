@@ -80,7 +80,10 @@ class BucketCounter:
         bucket.ring_delta += 1
 
     def flush(self, *, before_s: int | None = None) -> int:
-        cutoff = before_s if before_s is not None else int(time.time())
+        # One second of grace by default: a sample can sit in the ring for up to one drain interval,
+        # and flushing the second it belongs to first would emit an incomplete row (the upsert makes
+        # that additive rather than destructive, and this keeps it from happening at all).
+        cutoff = before_s if before_s is not None else int(time.time()) - 1
         finished = [k for k in self._buckets if k[4] < cutoff]
         for key in finished:
             session_id, stream_id, family, direction, second = key
