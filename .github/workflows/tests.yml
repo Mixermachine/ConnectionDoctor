@@ -10,11 +10,10 @@ name: Tests
 # A green Windows run is therefore necessary and not sufficient. This workflow is the other half.
 
 on:
-  push:
-    branches: ["main", "master"]
   pull_request:
-  # Reusable: deploy.yml calls this so a deploy can never ship code the gate did not pass, without
-  # running the suite twice from two separate workflow definitions.
+  # Reusable: deploy.yml calls this on push, so a deploy can never ship code the gate did not pass.
+  # `push` is deliberately NOT a trigger here — deploy.yml already calls this job on push, and having
+  # both would run the whole suite twice for every commit.
   workflow_call:
 
 concurrency:
