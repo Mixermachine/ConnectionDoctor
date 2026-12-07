@@ -1,0 +1,433 @@
+"""Session and admission routes (plan §4.8).
+
+Two authorities, enforced by route group rather than by convention:
+
+* device routes (``/api/sessions``, ``/api/requests/{id}``) accept ``scope=request`` only;
+* admin routes (``/api/admin/*``) accept ``scope=admin`` only.
+
+A device token on an admin route is 403, and an admin token is not a measurement credential either.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+from aiohttp import web
+
+from config.settings import ALL_MODES, NEVER_AUTO_APPROVE, PRESETS, project_session_bytes
+from src.api.auth import actor_of, require_admin, require_device, src_ip_of
+from src.services.clients import RegistryError
+from src.services.sessions import AdmissionError, ModeRequest
+
+log = logging.getLogger("connectiondoctor.api.sessions")
+
+
+def _json(payload: dict[str, Any], status: int = 200) -> web.Response:
+    response = web.json_response(payload, status=status)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+def _error(message: str, *, status: int, code: str) -> web.Response:
+    return _json({"error": message, "code": code}, status)
+
+
+def _parse_modes(body: dict[str, Any]) -> list[ModeRequest]:
+    raw = body.get("modes")
+    if raw is None and body.get("preset"):
+        names = PRESETS.get(str(body["preset"]), ())
+        raw = [{"name": n} for n in names]
+    if not isinstance(raw, list) or not raw:
+        raise AdmissionError("modes must be a non-empty list (or pass a preset)")
+    modes: list[ModeRequest] = []
+    for item in raw:
+        if isinstance(item, str):
+            item = {"name": item}
+        if not isinstance(item, dict) or not item.get("name"):
+            raise AdmissionError("each mode must be a name or an object with a name")
+        name = str(item["name"])
+        if name not in ALL_MODES:
+            raise AdmissionError(f"unknown mode {name!r}", status=400, code="unknown_mode")
+        families = item.get("families") or ["v4", "v6"]
+        modes.append(
+            ModeRequest(
+                name=name,
+                families=tuple(str(f) for f in families),
+                rate_hz=float(item["rate_hz"]) if item.get("rate_hz") is not None else None,
+                bitrate=int(item["bitrate"]) if item.get("bitrate") is not None else None,
+                pkt_size=int(item.get("pkt_size", 160)),
+                echo_policy=str(item.get("echo_policy", "all")),
+                duration_s=int(item["duration_s"]) if item.get("duration_s") else None,
+            )
+        )
+    return modes
+
+
+# --------------------------------------------------------------------------------------
+# Device routes
+# --------------------------------------------------------------------------------------
+
+@require_device
+async def create_session(request: web.Request) -> web.Response:
+    service = request.app["sessions"]
+    auth = request["auth"]
+    try:
+        body = await request.json()
+    except Exception:
+        raise web.HTTPBadRequest(reason="body must be JSON")
+    if not isinstance(body, dict):
+        raise web.HTTPBadRequest(reason="body must be an object")
+
+    try:
+        modes = _parse_modes(body)
+        duration_s = int(body.get("duration_s") or 300)
+        payload, status = service.request_session(
+            device_label=auth.label,
+            client_id=auth.client_id,
+            modes=modes,
+            duration_s=duration_s,
+            src_ip=src_ip_of(request),
+        )
+    except AdmissionError as exc:
+        request.app["registry"].audit(
+            actor=auth.label,
+            actor_kind="device",
+            action="session.request",
+            target=None,
+            detail={"error": str(exc)},
+            src_ip=src_ip_of(request),
+            outcome="denied",
+        )
+        return _error(str(exc), status=exc.status, code=exc.code)
+    return _json(payload, status)
+
+
+@require_device
+async def poll_request(request: web.Request) -> web.Response:
+    service = request.app["sessions"]
+    auth = request["auth"]
+    request_id = request.match_info["request_id"]
+    try:
+        payload, status = service.poll(request_id, device_label=auth.label)
+    except AdmissionError as exc:
+        return _error(str(exc), status=exc.status, code=exc.code)
+    return _json(payload, status)
+
+
+@require_device
+async def stop_session(request: web.Request) -> web.Response:
+    service = request.app["sessions"]
+    auth = request["auth"]
+    try:
+        session_id = int(request.match_info["session_id"])
+    except ValueError:
+        raise web.HTTPBadRequest(reason="session_id must be an integer")
+    session = service.session(session_id)
+    if session is None or session.device_label != auth.label:
+        # Same response for "not yours" and "not there": no session-existence oracle.
+        return _error("no such session", status=404, code="not_found")
+    service.stop(session_id, actor=auth.label)
+    request.app["registry"].audit(
+        actor=auth.label,
+        actor_kind="device",
+        action="session.stop",
+        target=f"{session_id:016x}",
+        src_ip=src_ip_of(request),
+    )
+    return _json({"stopped": True, "session_id": session_id})
+
+
+# --------------------------------------------------------------------------------------
+# Admin routes
+# --------------------------------------------------------------------------------------
+
+@require_admin
+async def arm(request: web.Request) -> web.Response:
+    service = request.app["sessions"]
+    registry = request.app["registry"]
+    auth = request["auth"]
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+
+    allowed = body.get("allowed_modes") or list(ALL_MODES)
+    unknown = [m for m in allowed if m not in ALL_MODES]
+    if unknown:
+        return _error(f"unknown modes {unknown}", status=400, code="unknown_mode")
+
+    try:
+        grant = service.admission.arm(
+            ttl_s=int(body.get("ttl_s", 3600)),
+            max_sessions=int(body.get("max_sessions", 1)),
+            byte_budget=int(body.get("byte_budget", 500_000_000)),
+            allowed_modes=allowed,
+            allowed_devices=body.get("allowed_devices") or (),
+            allow_soak=bool(body.get("allow_soak", "soak" in allowed)),
+            created_by=auth.label,
+        )
+    except AdmissionError as exc:
+        return _error(str(exc), status=exc.status, code=exc.code)
+
+    registry.audit(
+        actor=auth.label,
+        actor_kind="admin",
+        action="grant.arm",
+        target=grant.grant_id,
+        detail={
+            "ttl_s": grant.ttl_s,
+            "max_sessions": grant.max_sessions,
+            "byte_budget": grant.byte_budget,
+            "allowed_modes": list(grant.allowed_modes),
+            "allowed_devices": list(grant.allowed_devices),
+        },
+        src_ip=src_ip_of(request),
+        user_agent=request.headers.get("User-Agent"),
+    )
+    request.app["state"].admission_state = "armed"
+    return _json({"state": "armed", "grant": grant.as_dict()})
+
+
+@require_admin
+async def disarm(request: web.Request) -> web.Response:
+    service = request.app["sessions"]
+    auth = request["auth"]
+    service.admission.disarm()
+    request.app["registry"].audit(
+        actor=auth.label,
+        actor_kind="admin",
+        action="grant.disarm",
+        src_ip=src_ip_of(request),
+    )
+    request.app["state"].admission_state = "closed"
+    return _json({"state": "closed"})
+
+
+@require_admin
+async def kill(request: web.Request) -> web.Response:
+    service = request.app["sessions"]
+    registry = request.app["registry"]
+    auth = request["auth"]
+    body = {}
+    try:
+        body = await request.json()
+    except Exception:
+        pass
+
+    # Typed confirmation, enforced server-side: the console's dialog is a courtesy, not the check.
+    expected = body.get("confirm") if isinstance(body, dict) else None
+    if (expected or "").strip().upper() != "KILL":
+        registry.audit(
+            actor=auth.label,
+            actor_kind="admin",
+            action="kill",
+            outcome="denied",
+            detail={"reason": "confirmation string did not match"},
+            src_ip=src_ip_of(request),
+        )
+        return _error('kill requires {"confirm": "KILL"}', status=400, code="confirm_required")
+
+    result = service.kill(actor=auth.label)
+    registry.audit(
+        actor=auth.label,
+        actor_kind="admin",
+        action="kill",
+        detail=result,
+        src_ip=src_ip_of(request),
+    )
+    request.app["state"].admission_state = "closed"
+    on_kill = request.app.get("on_kill")
+    if on_kill is not None:
+        on_kill()
+    return _json({"state": "closed", **result})
+
+
+@require_admin
+async def list_requests(request: web.Request) -> web.Response:
+    admission = request.app["sessions"].admission
+    admission._expire()
+    rows = [r.as_dict() for r in admission.requests.values()]
+    rows.sort(key=lambda r: r["age_s"])
+    return _json({"requests": rows})
+
+
+@require_admin
+async def approve_request(request: web.Request) -> web.Response:
+    service = request.app["sessions"]
+    registry = request.app["registry"]
+    auth = request["auth"]
+    request_id = request.match_info["request_id"]
+    try:
+        result = service.approve(request_id, actor=auth.label)
+    except AdmissionError as exc:
+        registry.audit(
+            actor=auth.label,
+            actor_kind="admin",
+            action="request.approve",
+            target=request_id,
+            outcome="denied",
+            detail={"error": str(exc)},
+            src_ip=src_ip_of(request),
+        )
+        return _error(str(exc), status=exc.status, code=exc.code)
+    registry.audit(
+        actor=auth.label,
+        actor_kind="admin",
+        action="request.approve",
+        target=request_id,
+        detail={"device_label": result.get("device_label")},
+        src_ip=src_ip_of(request),
+    )
+    return _json(result)
+
+
+@require_admin
+async def deny_request(request: web.Request) -> web.Response:
+    service = request.app["sessions"]
+    registry = request.app["registry"]
+    auth = request["auth"]
+    request_id = request.match_info["request_id"]
+    body = {}
+    try:
+        body = await request.json()
+    except Exception:
+        pass
+    try:
+        result = service.deny(
+            request_id, actor=auth.label, reason=(body or {}).get("reason")
+        )
+    except AdmissionError as exc:
+        return _error(str(exc), status=exc.status, code=exc.code)
+    registry.audit(
+        actor=auth.label,
+        actor_kind="admin",
+        action="request.deny",
+        target=request_id,
+        src_ip=src_ip_of(request),
+    )
+    return _json(result)
+
+
+@require_admin
+async def create_client(request: web.Request) -> web.Response:
+    registry = request.app["registry"]
+    auth = request["auth"]
+    body = await request.json()
+    try:
+        client_id, token = registry.create(
+            label=str(body.get("label", "")),
+            scope=str(body.get("scope", "request")),
+            created_by=auth.label,
+            allowed_modes=body.get("allowed_modes"),
+            byte_budget=body.get("byte_budget"),
+            notes=body.get("notes"),
+            src_ip=src_ip_of(request),
+        )
+    except RegistryError as exc:
+        return _error(str(exc), status=exc.status, code="registry_error")
+
+    response = _json({"client_id": client_id, "label": body.get("label"), "token": token}, 201)
+    # The plaintext token exists exactly here, and this response must never be cached.
+    response.headers["Cache-Control"] = "no-store, max-age=0"
+    response.headers["Pragma"] = "no-cache"
+    return response
+
+
+@require_admin
+async def list_clients(request: web.Request) -> web.Response:
+    registry = request.app["registry"]
+    rows = [
+        {
+            "client_id": r["id"],
+            "label": r["label"],
+            "scope": r["scope"],
+            "status": r["status"],
+            "created_at": r["created_at"],
+            "created_by": r["created_by"],
+            "revoked_at": r["revoked_at"],
+            "last_seen_at": r["last_seen_at"],
+            "last_seen_ip": r["last_seen_ip"],
+            "allowed_modes": r["allowed_modes"],
+            "byte_budget": r["byte_budget"],
+            "notes": r["notes"],
+        }
+        for r in registry.list()
+    ]
+    return _json({"clients": rows})
+
+
+@require_admin
+async def rotate_client(request: web.Request) -> web.Response:
+    registry = request.app["registry"]
+    auth = request["auth"]
+    client_id = int(request.match_info["client_id"])
+    try:
+        token = registry.rotate(client_id, actor=auth.label, src_ip=src_ip_of(request))
+    except RegistryError as exc:
+        return _error(str(exc), status=exc.status, code="registry_error")
+    response = _json({"client_id": client_id, "token": token})
+    response.headers["Cache-Control"] = "no-store, max-age=0"
+    return response
+
+
+@require_admin
+async def revoke_client(request: web.Request) -> web.Response:
+    registry = request.app["registry"]
+    auth = request["auth"]
+    client_id = int(request.match_info["client_id"])
+    try:
+        registry.revoke(client_id, actor=auth.label, src_ip=src_ip_of(request))
+    except RegistryError as exc:
+        return _error(str(exc), status=exc.status, code=exc.code)
+    return _json({"revoked": True, "client_id": client_id})
+
+
+@require_admin
+async def admission_status(request: web.Request) -> web.Response:
+    return _json(request.app["sessions"].admission.snapshot())
+
+
+@require_admin
+async def detail(request: web.Request) -> web.Response:
+    """Volume pre-flight the console shows before approving (plan §4.5)."""
+    body = await request.json()
+    try:
+        modes = _parse_modes(body)
+    except AdmissionError as exc:
+        return _error(str(exc), status=exc.status, code=exc.code)
+    duration_s = int(body.get("duration_s") or 300)
+    families = len({f for m in modes for f in m.families})
+    total = project_session_bytes([m.name for m in modes], duration_s, families=families)
+    return _json(
+        {
+            "duration_s": duration_s,
+            "mode_bytes_per_s": {
+                m.name: int(
+                    project_session_bytes([m.name], 1, families=len(m.families))
+                )
+                for m in modes
+            },
+            "projected_bytes": total,
+            "never_auto_approve": [m for m in NEVER_AUTO_APPROVE],
+        }
+    )
+
+
+ROUTES: list[tuple[str, str, Any]] = [
+    ("POST", "/api/sessions", create_session),
+    ("POST", "/api/sessions/{session_id}/stop", stop_session),
+    ("GET", "/api/requests/{request_id}", poll_request),
+    ("POST", "/api/admin/arm", arm),
+    ("POST", "/api/admin/disarm", disarm),
+    ("POST", "/api/admin/kill", kill),
+    ("GET", "/api/admin/status", admission_status),
+    ("GET", "/api/admin/requests", list_requests),
+    ("POST", "/api/admin/requests/{request_id}/approve", approve_request),
+    ("POST", "/api/admin/requests/{request_id}/deny", deny_request),
+    ("GET", "/api/admin/requests/preflight", detail),
+    ("POST", "/api/admin/clients", create_client),
+    ("GET", "/api/admin/clients", list_clients),
+    ("POST", "/api/admin/clients/{client_id}/rotate", rotate_client),
+    ("POST", "/api/admin/clients/{client_id}/revoke", revoke_client),
+]

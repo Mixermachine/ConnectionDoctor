@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+
+# Runtime data (never commit measurements or credentials)
+data/
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+logs/
+
+# Local config
+.env
+.env.local
+
+# Tooling
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+*.log
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Agent scratch (patch scripts); the plan itself is tracked as the design record
+.pi/patch*.py
+.pi/fix*.py
