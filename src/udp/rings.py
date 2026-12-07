@@ -86,6 +86,10 @@ class RingSet:
                 out.append((key, batch))
         return out
 
+    @property
+    def rings(self) -> dict[tuple[int, int, str], StreamRing]:
+        return self._rings
+
     def depth(self) -> int:
         return sum(len(r) for r in self._rings.values())
 

@@ -1,0 +1,33 @@
+{{- if eq .Values.service.udp.exposure "loadBalancer" }}
+# Rendered ONLY for the LoadBalancer fallback. In hostNetwork mode this object must not exist: the
+# socket is already on the node, and a second LB path would create two ingress routes to one port
+# with different source-tuple semantics.
+#
+# k3s servicelb is IPv4-only (iptables DNAT, no v6 socket), so this fallback cannot serve AAAA. That
+# is exactly why it is not the default.
+#
+# `externalTrafficPolicy: Local` is mandatory and is enforced by a template assertion in
+# _validate.tpl: Cluster policy SNATs the client's address, which would make the measured source
+# tuple the node's address and turn a T3 port-rebinding observation into a fiction.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-udp
+  labels:
+    app.kubernetes.io/name: {{ .Chart.Name }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: {{ .Values.service.udp.externalTrafficPolicy }}
+  {{- with .Values.service.udp.loadBalancerIP }}
+  loadBalancerIP: {{ . }}
+  {{- end }}
+  ports:
+    - name: measurement
+      port: {{ .Values.service.udp.port }}
+      targetPort: {{ .Values.service.udp.port }}
+      protocol: UDP
+  selector:
+    app.kubernetes.io/name: {{ .Chart.Name }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end }}

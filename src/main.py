@@ -186,6 +186,7 @@ class Server:
         app["registry"] = self.registry
         app["sessions"] = self.service
         app["state"] = STATE
+        app["ingest"] = self.ingest
         app["on_kill"] = self._on_kill
         self._runner = web.AppRunner(app)
         await self._runner.setup()

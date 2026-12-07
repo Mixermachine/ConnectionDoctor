@@ -1,0 +1,132 @@
+name: Build and Deploy to k3s
+
+# Mirrors ShopBot's pipeline (ghcr.io + helm upgrade --install, image tag sha-<short>) with the deltas
+# listed in plan §7. Nothing here is invented for convenience: each difference fixes a specific way
+# this deployment can lie about its own state.
+
+on:
+  push:
+    branches: ["main", "master"]
+  pull_request:
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+  NAMESPACE: connectiondoctor-prod
+  RELEASE: connectiondoctor
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    # The whole test suite, including the Linux-only SO_RXQ_OVFL proof. A deploy cannot depend on a
+    # separately-run workflow's result without a race, so the gate is called directly.
+    uses: ./.github/workflows/tests.yml
+
+  build-and-push:
+    needs: gate
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Extract metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=raw,value=latest
+            type=sha,format=short
+
+      - name: Build and push
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy:
+    needs: build-and-push
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: azure/setup-helm@v4
+
+      - name: Set Kubernetes context
+        uses: azure/k8s-set-context@v4
+        with:
+          method: kubeconfig
+          kubeconfig: ${{ secrets.KUBECONFIG }}
+
+      - name: Secret preflight
+        # A missing envFromSecret makes the pod fail with CreateContainerConfigError, which looks like
+        # an image problem. Fail here with a legible message instead.
+        run: |
+          set -euo pipefail
+          for key in CD_HMAC_SECRET CD_BOOTSTRAP_ADMIN_SHA256; do
+            kubectl -n "$NAMESPACE" get secret connectiondoctor-secrets \
+              -o jsonpath="{.data.$key}" >/dev/null 2>&1 \
+              || { echo "::error::secret connectiondoctor-secrets is missing key $key in $NAMESPACE"; exit 1; }
+          done
+          echo "secret preflight OK"
+
+      - name: Lint and render the chart
+        run: |
+          set -euo pipefail
+          helm lint ./helm
+          helm template "$RELEASE" ./helm --namespace "$NAMESPACE" > /tmp/rendered.yaml
+          # Assertions the render must satisfy, checked here so a values mistake fails the build
+          # rather than surprising us in the field.
+          grep -q 'hostNetwork: true' /tmp/rendered.yaml \
+            || { echo "::error::UDP exposure is not hostNetwork"; exit 1; }
+          ! grep -q 'externalTrafficPolicy: Cluster' /tmp/rendered.yaml \
+            || { echo "::error::Cluster traffic policy would SNAT the measured source tuple"; exit 1; }
+          ! grep -q 'CD_ADMIT_ALL' /tmp/rendered.yaml \
+            || { echo "::error::CD_ADMIT_ALL must never reach a deployed pod"; exit 1; }
+          echo "render assertions OK"
+
+      - name: Deploy Helm release
+        run: |
+          set -euo pipefail
+          IMAGE_LOWER=$(echo "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}" | tr '[:upper:]' '[:lower:]')
+          SHORT_SHA=$(echo "${{ github.sha }}" | cut -c1-7)
+          helm upgrade --install "$RELEASE" ./helm \
+            --namespace "$NAMESPACE" \
+            --create-namespace \
+            --set image.repository="$IMAGE_LOWER" \
+            --set image.tag="sha-$SHORT_SHA" \
+            --values ./helm/values.yaml
+
+      - name: Rollout must actually succeed
+        # No `|| true`, unlike ShopBot: a deploy that "succeeded" while the pod crash-looped is how a
+        # broken measurement gets used to diagnose a network.
+        run: kubectl rollout status "deployment/$RELEASE" -n "$NAMESPACE" --timeout=240s
+
+      - name: Post-deploy evidence
+        if: always()
+        run: |
+          kubectl get pods -n "$NAMESPACE" -o wide || true
+          kubectl describe pods -n "$NAMESPACE" -l app.kubernetes.io/name=connectiondoctor | tail -40 || true
+          kubectl logs "deployment/$RELEASE" -n "$NAMESPACE" --tail=120 || true
+          kubectl logs "deployment/$RELEASE" -n "$NAMESPACE" --previous --tail=60 || true
+          kubectl get events -n "$NAMESPACE" --sort-by='.lastTimestamp' | tail -25 || true

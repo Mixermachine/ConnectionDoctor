@@ -1,0 +1,28 @@
+ConnectionDoctor is deployed as {{ .Release.Name }} in namespace {{ .Release.Namespace }}.
+
+{{ if eq .Values.service.udp.exposure "hostNetwork" -}}
+Measurement socket: the NODE's UDP port {{ .Values.service.udp.port }} (hostNetwork), because k3s
+servicelb has no IPv6 socket and the v4-vs-v6 differential is the instrument's primary hypothesis test.
+{{- else -}}
+Measurement socket: LoadBalancer UDP {{ .Values.service.udp.port }} — IPv4 ONLY on this cluster.
+The AAAA record will resolve to nothing usable, so half the instrument is missing.
+{{- end }}
+
+The server boots CLOSED. Nothing is measured until an operator arms a grant:
+
+  kubectl exec -n {{ .Release.Namespace }} deploy/{{ .Release.Name }} -- \
+    python -m src.cli --token "$CD_BOOTSTRAP_TOKEN" client-create --label owner-laptop
+
+  kubectl exec -n {{ .Release.Namespace }} deploy/{{ .Release.Name }} -- \
+    python -m src.cli --token "$CD_BOOTSTRAP_TOKEN" arm --ttl 900 --modes audio,control,ws
+
+Verify, in this order (a failure in 1 or 2 makes 3 meaningless):
+
+  1. pod is sane           kubectl -n {{ .Release.Namespace }} get pods -o wide
+  2. TLS on both families   curl -4 -sS -o /dev/null -w '%{http_code}\n' https://{{ .Values.ingress.host }}/health
+                            curl -6 -sS -o /dev/null -w '%{http_code}\n' https://{{ .Values.ingress.host }}/health
+  3. UDP actually arrives   kubectl -n {{ .Release.Namespace }} logs deploy/{{ .Release.Name }} | grep 'UDP ingest'
+                            (must say ":{{ .Values.service.udp.port }} (v4,v6, … mode)")
+
+NEVER `helm upgrade` during a call: the randAlphaNum rollme annotation restarts the pod on any values
+change, including a values-only bump.

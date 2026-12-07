@@ -414,7 +414,50 @@ async def detail(request: web.Request) -> web.Response:
     )
 
 
+@require_device
+async def session_detail(request: web.Request) -> web.Response:
+    """Observed state of one of *my* sessions: what arrived, from which tuple.
+
+    Deliberately a device route: a device may read its own session and nothing else, and "not yours"
+    is indistinguishable from "not there".
+    """
+    service = request.app["sessions"]
+    auth = request["auth"]
+    try:
+        session_id = int(request.match_info["session_id"])
+    except ValueError:
+        raise web.HTTPBadRequest(reason="session_id must be an integer")
+    session = service.session(session_id)
+    if session is None or session.device_label != auth.label:
+        return _error("no such session", status=404, code="not_found")
+
+    ingest = request.app.get("ingest")
+    observed = ingest.session_report(session_id) if ingest is not None else {"streams": []}
+    return _json(
+        {
+            "session_id": session_id,
+            "state": session.state,
+            "modes": session.modes,
+            "duration_s": session.duration_s,
+            "created_at": session.created_at,
+            "expires_at": session.expires_at,
+            "byte_budget": session.byte_budget,
+            "streams": [
+                {
+                    "stream_id": plan.stream_id,
+                    "name": plan.name,
+                    "families": list(plan.families),
+                    "is_spare": plan.is_spare,
+                }
+                for plan in session.streams
+            ],
+            "observed": observed,
+        }
+    )
+
+
 ROUTES: list[tuple[str, str, Any]] = [
+    ("GET", "/api/sessions/{session_id}", session_detail),
     ("POST", "/api/sessions", create_session),
     ("POST", "/api/sessions/{session_id}/stop", stop_session),
     ("GET", "/api/requests/{request_id}", poll_request),

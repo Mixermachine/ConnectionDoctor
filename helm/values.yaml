@@ -1,0 +1,90 @@
+# ConnectionDoctor values.
+#
+# Structure and naming are copied from ShopBot on purpose (same labels, `Recreate`, the
+# `randAlphaNum` rollme annotation, `/health` probes, `envFromSecret`, `local-path` PVC,
+# `letsencrypt-prod`). Every difference from ShopBot is declared in the plan §7 with a reason, so a
+# reviewer can diff intent rather than rediscovering it.
+
+image:
+  repository: ghcr.io/mixermachine/connectiondoctor
+  tag: latest
+  pullPolicy: Always
+
+# HTTP is ordinary: Traefik fronts it on :443 and reaches the pod on this port.
+service:
+  type: ClusterIP
+  port: 8080
+  targetPort: 8080
+  # UDP measurement exposure.
+  #
+  # hostNetwork is the default because k3s' servicelb exposes ports by IPv4 iptables DNAT only —
+  # there is no v6 socket — and the v4-vs-v6 differential is this instrument's primary hypothesis
+  # test. Losing v6 UDP would remove the one measurement that distinguishes a CGNAT path from a
+  # native one.
+  #
+  # The LoadBalancer fallback is IPv4-only on this cluster and exists only for portability; if it is
+  # ever used, `externalTrafficPolicy` must be `Local` (never `Cluster`), or the measured source
+  # tuple is the SNAT address and a T3 port-rebinding test becomes meaningless.
+  udp:
+    exposure: hostNetwork      # hostNetwork | loadBalancer
+    port: 8443
+    externalTrafficPolicy: Local
+    loadBalancerIP: ""
+
+ingress:
+  enabled: true
+  className: "traefik"
+  clusterIssuer: "letsencrypt-prod"
+  host: "doctor.9d3.de"
+  path: /
+  pathType: Prefix
+  tls: true
+
+persistence:
+  enabled: true
+  existingClaim: ""
+  mountPath: /app/data
+  size: 15Gi
+  storageClass: "local-path"
+
+# Deliberately identical to ShopBot. Recorded so nobody "optimises" the CPU limit later: the
+# fallback trigger for a Go sidecar is measured against this budget, not against an unbounded host.
+resources:
+  requests:
+    cpu: 250m
+    memory: 1024Mi
+  limits:
+    cpu: 2000m
+    memory: 3072Mi
+
+env:
+  - name: CD_ENVIRONMENT
+    value: "production"
+  - name: CD_API_HOST
+    value: "0.0.0.0"
+  - name: CD_API_PORT
+    value: "8080"
+  - name: CD_UDP_HOST
+    value: "0.0.0.0"
+  - name: CD_UDP_PORT
+    value: "8443"
+  - name: CD_DATA_DIR
+    value: "/app/data"
+  - name: CD_LOG_LEVEL
+    value: "INFO"
+
+# Holds CD_HMAC_SECRET and CD_BOOTSTRAP_ADMIN_SHA256 and nothing else. Per-device tokens live in
+# SQLite so that rotation is a console action, not a redeploy (plan §4.10).
+# NOTE: CD_ADMIT_ALL is never set here, and the server refuses it on a non-loopback bind anyway.
+envFromSecret: "connectiondoctor-secrets"
+
+# Pin the measurement to the node whose address the wildcard A/AAAA records resolve to. With one
+# node this needs no further pinning, but it makes the constraint explicit so adding a node later
+# cannot silently move the UDP socket away from the DNS record.
+nodeSelector:
+  kubernetes.io/hostname: vmi3308324
+
+terminationGracePeriodSeconds: 45
+
+# Rendered only when udp.exposure=loadBalancer.
+imagePullSecrets: []

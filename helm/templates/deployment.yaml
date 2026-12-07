@@ -1,0 +1,129 @@
+{{- include "connectiondoctor.validate" . -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    app.kubernetes.io/name: {{ .Chart.Name }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+spec:
+  replicas: 1
+  # Recreate, not RollingUpdate: the UDP socket is exclusive on the host (hostNetwork), so two pods
+  # would contend for the same port. Recreate also removes the "which pod answered" ambiguity from a
+  # measurement.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ .Chart.Name }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      annotations:
+        # Any values change restarts the pod. That is deliberate (matching ShopBot), and it is why
+        # the runbook says: never `helm upgrade` during a call.
+        rollme: {{ randAlphaNum 5 | quote }}
+      labels:
+        app.kubernetes.io/name: {{ .Chart.Name }}
+        app.kubernetes.io/instance: {{ .Release.Name }}
+    spec:
+      {{- if eq .Values.service.udp.exposure "hostNetwork" }}
+      # The measurement socket must live in the node's network namespace: k3s' servicelb has no IPv6
+      # socket, so a Service in front of it would silently drop the v6 half of every comparison.
+      hostNetwork: true
+      # With hostNetwork the pod uses the node's resolver config, not the cluster's.
+      dnsPolicy: ClusterFirstWithHostNet
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      # 45 s: time to flush the in-flight rings and the writer queue to SQLite. A shorter grace
+      # period loses the last seconds of a capture exactly when they matter most.
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+      containers:
+        - name: app
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.service.targetPort }}
+              protocol: TCP
+            {{- if eq .Values.service.udp.exposure "hostNetwork" }}
+            - name: measurement
+              containerPort: {{ .Values.service.udp.port }}
+              protocol: UDP
+            {{- else }}
+            - name: measurement
+              containerPort: {{ .Values.service.udp.port }}
+              protocol: UDP
+              hostPort: {{ .Values.service.udp.port }}
+            {{- end }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: PYTHONDONTWRITEBYTECODE
+              value: "1"
+          {{- if .Values.envFromSecret }}
+          envFrom:
+            - secretRef:
+                name: {{ .Values.envFromSecret }}
+          {{- end }}
+          {{- with .Values.env }}
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 5
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          # Not in ShopBot. Distinguishes "still starting" from "wedged", so a slow PVC mount does not
+          # trip the liveness probe and restart-loop the pod.
+          startupProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 5
+            failureThreshold: 24
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            {{- if .Values.persistence.enabled }}
+            - name: storage-volume
+              mountPath: {{ .Values.persistence.mountPath }}
+            {{- end }}
+            # readOnlyRootFilesystem leaves nowhere for a temp file; /tmp is required for the atomic
+            # verdict/report writes and for SQLite's temp store.
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        {{- if .Values.persistence.enabled }}
+        - name: storage-volume
+          persistentVolumeClaim:
+            claimName: {{ default (printf "%s-data" .Release.Name) .Values.persistence.existingClaim }}
+        {{- end }}
+        - name: tmp
+          emptyDir: {}

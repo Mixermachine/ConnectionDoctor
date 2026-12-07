@@ -1,0 +1,6 @@
+apiVersion: v2
+name: connectiondoctor
+description: Network-diagnostic instrument for intermittent home-fibre stalls
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

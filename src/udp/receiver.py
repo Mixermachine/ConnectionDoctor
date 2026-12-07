@@ -249,6 +249,44 @@ class Ingest:
         self.stats.accepted += 1
         self.state.incr("accepted_total")
 
+    def session_report(self, session_id: int) -> dict[str, Any]:
+        """What the server has actually observed for one session, per stream and family.
+
+        This is the read-side of pinning: it is what lets a probe answer "did my packet arrive, and
+        from which tuple" without reading logs, and it is what the client UI renders on its live
+        screen (family status, source-change count).
+        """
+        streams: list[dict[str, Any]] = []
+        for (sid, stream_id, family), ring in self.rings.rings.items():
+            if sid != session_id:
+                continue
+            pin = self.pins.get(session_id, stream_id, family)
+            streams.append(
+                {
+                    "stream_id": stream_id,
+                    "family": family,
+                    "rx_total": ring.total,
+                    "ring_dropped": ring.dropped,
+                    "pinned": (
+                        {
+                            "src_ip": pin.src_ip,
+                            "src_port": pin.src_port,
+                            "pinned_at": pin.pinned_at,
+                            "source_change": pin.source_change,
+                            "last_change_at": pin.last_change_at,
+                        }
+                        if pin
+                        else None
+                    ),
+                }
+            )
+        streams.sort(key=lambda row: (row["stream_id"], row["family"]))
+        return {
+            "session_id": session_id,
+            "streams": streams,
+            "tracked": session_id in self._sessions,
+        }
+
     def note_oversize(self) -> None:
         """A datagram the kernel refused to deliver because it exceeded the buffer."""
         self.stats.rejected_protocol += 1
