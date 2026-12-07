@@ -1,6 +1,6 @@
 """Phase 1b probe: prove the transport before any analysis is built on it.
 
-Run from the **owner's LAN** — the whole point is the client's own path, not a datacentre's.
+Run from the **owner's LAN** -- the whole point is the client's own path, not a datacentre's.
 
     python tools/phase1b_probe.py --server https://doctor.9d3.de --token <device-token> --pause 120
 
@@ -9,7 +9,7 @@ What it establishes, in the order that matters:
 1. HTTPS works on **both** families with a valid certificate (a v4-only ingress would silently
    remove half the instrument).
 2. A UDP datagram actually **arrives**, per family, and the server reports the tuple it observed.
-3. That tuple is **unchanged after a pause** — the T3 question. A changed source port after 120 s of
+3. That tuple is **unchanged after a pause** -- the T3 question. A changed source port after 120 s of
    silence is a CGNAT mapping expiry, and it is a *finding*, not a probe failure.
 4. Whether the observed v4 address is a **shared/CGNAT** address and v6 a native prefix. That contrast
    is hypothesis H1, so it is recorded verbatim rather than summarised.
@@ -100,7 +100,7 @@ def classify(address: str) -> str:
         if ip in ipaddress.ip_network("100.64.0.0/10"):
             return "cgnat-shared (100.64/10)"
         if ip.is_private:
-            return "private/RFC1918 — SNAT in the path"
+            return "private/RFC1918 -- SNAT in the path"
         return "public v4"
     if ip.is_private:
         return "private v6 (ULA)"
@@ -136,15 +136,44 @@ def send_burst(sock: socket.socket, target: str, port: int, count: int, rate_hz:
         time.sleep(interval)
 
 
+def _emit(line: str) -> None:
+    """Print ASCII-safely; the Windows console encoding must not be able to kill the probe."""
+    try:
+        print(line)
+    except UnicodeEncodeError:
+        print(line.encode("ascii", "replace").decode("ascii"))
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Phase 1b external reachability probe")
     parser.add_argument("--server", default="https://doctor.9d3.de")
-    parser.add_argument("--token", required=True, help="device token (scope=request)")
+    parser.add_argument(
+        "--token",
+        help="device token (scope=request). Falls back to CD_DEVICE_TOKEN / CD_CLI_TOKEN, "
+             "which is how `.env` supplies it",
+    )
     parser.add_argument("--pause", type=float, default=120.0,
                         help="seconds of silence for the mapping-survival test")
     parser.add_argument("--burst", type=int, default=25)
     parser.add_argument("--json", action="store_true", help="machine-readable output")
     args = parser.parse_args(argv)
+
+    # One gitignored `.env` instead of a token in shell history. Never logged, never echoed.
+    try:
+        from dotenv import load_dotenv
+
+        load_dotenv(".env")
+    except ImportError:
+        pass
+    if not args.token:
+        import os as _os
+
+        args.token = _os.environ.get("CD_DEVICE_TOKEN") or _os.environ.get("CD_CLI_TOKEN")
+    if not args.token:
+        parser.error(
+            "no device token: pass --token, or set CD_DEVICE_TOKEN in .env "
+            "(mint one with: python -m src.cli client-create --label owner-laptop)"
+        )
 
     host = args.server.split("//", 1)[-1].split("/", 1)[0].split(":")[0]
     base = args.server.rstrip("/")
@@ -153,13 +182,13 @@ def main(argv: list[str] | None = None) -> int:
     def check(name: str, ok: bool, detail: str = "") -> bool:
         report["checks"][name] = {"ok": ok, "detail": detail}
         if not args.json:
-            print(f"[{'PASS' if ok else 'FAIL'}] {name}" + (f" — {detail}" if detail else ""))
+            _emit(f"[{'PASS' if ok else 'FAIL'}] {name}" + (f" -- {detail}" if detail else ""))
         return ok
 
     def deviation(text: str) -> None:
         report["deviations"].append(text)
         if not args.json:
-            print(f"[NOTE] {text}")
+            _emit(f"[NOTE] {text}")
 
     # 1. dual-stack DNS + HTTPS ------------------------------------------------
     addresses = resolve(host)
@@ -173,9 +202,9 @@ def main(argv: list[str] | None = None) -> int:
             continue
         try:
             status, payload = http(base + "/health", family=family)
-            check(f"HTTPS over {key} → /health", status == 200, f"status={status}")
+            check(f"HTTPS over {key} -> /health", status == 200, f"status={status}")
         except (OSError, ssl.SSLError) as exc:
-            check(f"HTTPS over {key} → /health", False, str(exc))
+            check(f"HTTPS over {key} -> /health", False, str(exc))
 
     try:
         info = cert_info(host)
@@ -194,7 +223,7 @@ def main(argv: list[str] | None = None) -> int:
         check("session issued", False, f"status={status} {body}")
         return emit(report, args.json, 1)
     if status == 202:
-        check("session issued", False, "server is armed but requires approval — approve the request "
+        check("session issued", False, "server is armed but requires approval -- approve the request "
                                        "and re-run with the same request_id")
         report["pending_request"] = body
         return emit(report, args.json, 1)
@@ -206,7 +235,7 @@ def main(argv: list[str] | None = None) -> int:
 
     # The probe sends raw filler: it is testing arrival and source tuple, not the MAC path (that is
     # covered by the server suite). Unauthenticated datagrams are counted and dropped, which would
-    # confound "did it arrive" — so this probe asserts on the server's own reported counters.
+    # confound "did it arrive" -- so this probe asserts on the server's own reported counters.
     import hashlib
     import hmac
     import struct
@@ -270,7 +299,7 @@ def main(argv: list[str] | None = None) -> int:
     if not any(row.get("rx_total") for row in observed_before.values()):
         for sock in sockets.values():
             sock.close()
-        deviation("no UDP arrived on either family — check the host firewall rule for this port "
+        deviation("no UDP arrived on either family -- check the host firewall rule for this port "
                   "before concluding anything about the path")
         return emit(report, args.json, 1)
 
@@ -308,7 +337,7 @@ def main(argv: list[str] | None = None) -> int:
         check(
             f"{key_name} socket kept its local port",
             port_after == port_before,
-            f"{port_before} → {port_after} (this is what makes the next check meaningful)",
+            f"{port_before} -> {port_after} (this is what makes the next check meaningful)",
         )
         if row is None or not row.get("rx_total"):
             check(f"{key_name} mapping survives the pause", False, "no packet after the pause")
@@ -325,7 +354,7 @@ def main(argv: list[str] | None = None) -> int:
         if not survived:
             deviation(
                 f"{key_name}: the path remapped the source tuple across {args.pause:g}s of silence "
-                "even though the client socket was unchanged. That is a NAT/CGNAT binding expiry — "
+                "even though the client socket was unchanged. That is a NAT/CGNAT binding expiry -- "
                 "hypothesis H1, and a finding rather than a probe failure."
             )
 
@@ -341,7 +370,7 @@ def emit(report: dict, as_json: bool, code: int) -> int:
     if as_json:
         print(json.dumps(report, indent=2, sort_keys=True))
     else:
-        print()
+        _emit("")
         verdict = {0: "TRANSPORT PROVEN", 1: "FAILED", 2: "PROVEN WITH DEVIATIONS"}[code]
         print(f"{verdict}")
         for note in report["deviations"]:

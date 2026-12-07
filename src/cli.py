@@ -39,6 +39,20 @@ and no admin token exists yet, rotate it and restart the pod:
   echo "NEW TOKEN: $NEW"      # store it now: it is not recoverable"""
 
 
+def _load_env() -> None:
+    """Load `.env` from the working directory, if python-dotenv is available.
+
+    Convenience, not security: it means the token lives in one gitignored file instead of in shell
+    history. `load_dotenv` does not override variables that are already set, so an explicit
+    `--token` or an exported variable still wins.
+    """
+    try:
+        from dotenv import load_dotenv
+    except ImportError:  # pragma: no cover - dotenv is a declared dependency
+        return
+    load_dotenv(".env")
+
+
 def _base_url(args: argparse.Namespace) -> str:
     if args.url:
         return args.url.rstrip("/")
@@ -253,6 +267,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    _load_env()
     parser = build_parser()
     args = parser.parse_args(argv)
     return int(args.func(args))
