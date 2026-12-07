@@ -90,13 +90,19 @@ class Harness:
 
     # -- receiver --------------------------------------------------------------
     def start_receiver(self) -> None:
-        async def _start() -> None:
-            self.receiver = ReceiverLoop(
-                ingest=self.ingest, host="127.0.0.1", port=self.port, v6_enabled=False
-            )
-            self.receiver.start()
+        """Start the receiver on the loop that is *currently running the test*.
 
-        asyncio.get_event_loop().run_until_complete(_start())
+        This used to spin up a throwaway loop with ``run_until_complete``. On Windows that was
+        invisible, because ``add_reader`` is unsupported and the receiver falls back to threads. On
+        Linux the selector was registered on a loop nobody ever ran again, so the socket was never
+        drained: every datagram went to the kernel buffer and every assertion read ``datagrams=0``.
+        ``ReceiverLoop.start()`` uses ``get_running_loop()``, so it must be called from inside the
+        test coroutine.
+        """
+        self.receiver = ReceiverLoop(
+            ingest=self.ingest, host="127.0.0.1", port=self.port, v6_enabled=False
+        )
+        self.receiver.start()
 
     def stop_receiver(self) -> None:
         if self.receiver is not None:
@@ -120,13 +126,20 @@ class Harness:
 
 
 @pytest.fixture()
-def harness(tmp_path):
+async def harness(tmp_path):
+    """An async fixture so the test body runs inside the loop that the receiver registers on.
+
+    This is not cosmetic: `ReceiverLoop.start()` calls `get_running_loop()`, and the selector mode
+    registers `add_reader` on that loop. A sync test has no loop, so the only previous options were
+    "no receive at all" (Linux, silently) or the thread fallback (Windows). Async tests exercise the
+    deployment path on every OS.
+    """
     h = Harness(tmp_path)
     yield h
     h.close()
 
 
-def send_audio(
+async def send_audio(
     payload: dict,
     count: int,
     *,
@@ -156,7 +169,7 @@ def send_audio(
             sock.sendto(encode(packet, key), ("127.0.0.1", port))
             sent += 1
             if interval:
-                time.sleep(interval)
+                await asyncio.sleep(interval)
     finally:
         if own:
             sock.close()
@@ -165,13 +178,13 @@ def send_audio(
 
 # -- the gate -------------------------------------------------------------------------
 
-def test_fifty_hz_loopback_is_ingested_with_zero_instrument_drops(harness: Harness) -> None:
+async def test_fifty_hz_loopback_is_ingested_with_zero_instrument_drops(harness: Harness) -> None:
     payload = harness.open_session()
     harness.start_receiver()
 
-    sent = send_audio(payload, 100, port=harness.port)   # 2 s at 50 Hz
+    sent = await send_audio(payload, 100, port=harness.port)   # 2 s at 50 Hz
     assert sent == 100
-    time.sleep(0.3)                                       # let the thread mode drain
+    await asyncio.sleep(0.3)                                       # let the thread mode drain
     harness.flush_all()
 
     assert harness.ingest.stats.accepted == 100
@@ -196,7 +209,7 @@ def test_fifty_hz_loopback_is_ingested_with_zero_instrument_drops(harness: Harne
         repo.close()
 
 
-def test_the_session_row_and_its_streams_are_persisted(harness: Harness) -> None:
+async def test_the_session_row_and_its_streams_are_persisted(harness: Harness) -> None:
     payload = harness.open_session()
     harness.flush_all()
     repo = Repository(harness.db_path)
@@ -215,7 +228,7 @@ def test_the_session_row_and_its_streams_are_persisted(harness: Harness) -> None
         repo.close()
 
 
-def test_a_bad_mac_is_counted_and_never_ingested(harness: Harness) -> None:
+async def test_a_bad_mac_is_counted_and_never_ingested(harness: Harness) -> None:
     payload = harness.open_session()
     harness.start_receiver()
 
@@ -235,14 +248,14 @@ def test_a_bad_mac_is_counted_and_never_ingested(harness: Harness) -> None:
                 payload=b"x" * 64,
             )
             sock.sendto(encode(pkt, wrong_key), ("127.0.0.1", harness.port))
-    time.sleep(0.3)
+    await asyncio.sleep(0.3)
 
     assert harness.ingest.stats.bad_mac == 5
     assert harness.ingest.stats.accepted == 0
     assert harness.rings.depth() == 0
 
 
-def test_an_unknown_session_is_counted_before_any_allocation(harness: Harness) -> None:
+async def test_an_unknown_session_is_counted_before_any_allocation(harness: Harness) -> None:
     harness.open_session()
     harness.start_receiver()
 
@@ -258,13 +271,13 @@ def test_an_unknown_session_is_counted_before_any_allocation(harness: Harness) -
                 payload=b"x" * 32,
             )
             sock.sendto(encode(pkt, b"\x01" * 32), ("127.0.0.1", harness.port))
-    time.sleep(0.3)
+    await asyncio.sleep(0.3)
 
     assert harness.ingest.stats.unknown_session == 3
     assert harness.ingest.stats.accepted == 0
 
 
-def test_junk_datagrams_are_rejected_without_raising(harness: Harness) -> None:
+async def test_junk_datagrams_are_rejected_without_raising(harness: Harness) -> None:
     harness.open_session()
     harness.start_receiver()
 
@@ -272,7 +285,7 @@ def test_junk_datagrams_are_rejected_without_raising(harness: Harness) -> None:
         for blob in (b"", b"x", b"EVIL" + b"\x00" * 40, b"CDR1\x09" + b"\x00" * 40,
                      b"CDR1\x01\x01" + b"\x00" * 3000):
             sock.sendto(blob, ("127.0.0.1", harness.port))
-    time.sleep(0.3)
+    await asyncio.sleep(0.3)
 
     assert harness.ingest.stats.accepted == 0
     assert harness.ingest.stats.rejected_protocol >= 3
@@ -281,7 +294,7 @@ def test_junk_datagrams_are_rejected_without_raising(harness: Harness) -> None:
     assert harness.state.get("reject_oversize") >= 1
 
 
-def test_a_replayed_packet_is_rejected_but_a_reordered_one_is_not(harness: Harness) -> None:
+async def test_a_replayed_packet_is_rejected_but_a_reordered_one_is_not(harness: Harness) -> None:
     payload = harness.open_session()
     harness.start_receiver()
     key = bytes.fromhex(payload["key"])
@@ -303,13 +316,13 @@ def test_a_replayed_packet_is_rejected_but_a_reordered_one_is_not(harness: Harne
                 stream_id=stream_id, nonce=0, send_ts_ns=time.time_ns(), payload=b"r" * 32,
             )
             sock.sendto(encode(pkt, key), ("127.0.0.1", harness.port))
-    time.sleep(0.4)
+    await asyncio.sleep(0.4)
 
     assert harness.ingest.stats.replay_duplicate == 1
     assert harness.ingest.stats.accepted == 4, "a reordered in-window packet is legitimate"
 
 
-def test_a_changed_source_port_is_recorded_and_not_adopted(harness: Harness) -> None:
+async def test_a_changed_source_port_is_recorded_and_not_adopted(harness: Harness) -> None:
     """Port rebinding is what T3 is trying to observe; it must be visible, not silently accepted."""
     payload = harness.open_session()
     harness.start_receiver()
@@ -319,10 +332,10 @@ def test_a_changed_source_port_is_recorded_and_not_adopted(harness: Harness) -> 
     second = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     second.bind(("127.0.0.1", 0))
     try:
-        send_audio(payload, 2, port=harness.port, sock=first)
-        time.sleep(0.2)
-        send_audio(payload, 2, port=harness.port, sock=second, seq_start=2)
-        time.sleep(0.3)
+        await send_audio(payload, 2, port=harness.port, sock=first)
+        await asyncio.sleep(0.2)
+        await send_audio(payload, 2, port=harness.port, sock=second, seq_start=2)
+        await asyncio.sleep(0.3)
     finally:
         first.close()
         second.close()
@@ -334,7 +347,7 @@ def test_a_changed_source_port_is_recorded_and_not_adopted(harness: Harness) -> 
     assert pins[0].source_change >= 1, "the change is counted on the pin"
 
 
-def test_an_echo_reply_is_the_request_plus_24_bytes(harness: Harness) -> None:
+async def test_an_echo_reply_is_the_request_plus_24_bytes(harness: Harness) -> None:
     """Amplification is bounded by construction; verify it at the byte level, not by intent."""
     payload = harness.open_session()
     key = bytes.fromhex(payload["key"])
@@ -354,14 +367,14 @@ def test_an_echo_reply_is_the_request_plus_24_bytes(harness: Harness) -> None:
     assert reply_wire[24:32] == request_wire[24:32], "send_ts_ns preserved for the 4-ts chain"
 
 
-def test_instrument_state_reports_unknown_when_the_platform_has_no_counter(
+async def test_instrument_state_reports_unknown_when_the_platform_has_no_counter(
     harness: Harness,
 ) -> None:
     """`rxq_available: false` must never be rendered as "zero drops"."""
     payload = harness.open_session()
     harness.start_receiver()
-    send_audio(payload, 10, port=harness.port)
-    time.sleep(0.3)
+    await send_audio(payload, 10, port=harness.port)
+    await asyncio.sleep(0.3)
     report = harness.ingest.report()
     assert report["instruments"], "the receiver must publish its instrumentation state"
     for instrument in report["instruments"]:
