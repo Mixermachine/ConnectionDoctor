@@ -43,7 +43,8 @@ def _base_url(args: argparse.Namespace) -> str:
     if args.url:
         return args.url.rstrip("/")
     host = os.environ.get("CD_CLI_HOST", "127.0.0.1")
-    port = os.environ.get("CD_API_PORT", "8080")
+    # 8180, matching the server default: 8080 on the deployment node belongs to Traefik.
+    port = os.environ.get("CD_API_PORT", "8180")
     return f"http://{host}:{port}"
 
 
