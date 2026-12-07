@@ -7,19 +7,23 @@
 services:
   server:
     build: .
+    # The container runs as uid 10001, so binding :443/udp needs the same sysctl the node needs.
+    # Keeping it here means local dev fails the same way production would if it regressed.
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: 0
     environment:
       CD_ENVIRONMENT: development
       CD_DATA_DIR: /app/data
       CD_API_HOST: 0.0.0.0
       CD_API_PORT: 8080
       CD_UDP_HOST: 0.0.0.0
-      CD_UDP_PORT: 8443
+      CD_UDP_PORT: 443
       CD_LOG_LEVEL: INFO
       # Local development only. The server refuses this when the API binds a public address.
       CD_ADMIT_ALL: "1"
     ports:
       - "8080:8080"
-      - "8443:8443/udp"
+      - "443:443/udp"
     volumes:
       - cd-data:/app/data
     healthcheck:

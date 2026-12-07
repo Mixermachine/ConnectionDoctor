@@ -32,7 +32,7 @@ silence is the same mistake that motivated this project.
 | `doctor.9d3.de` | resolves on both families; returns 404 + default cert until deployed | Pre-provisioned and unclaimed; the ingress will issue the cert |
 | Ingress exposure | Traefik switched to **`hostNetwork: true`** (HelmChartConfig), service `ClusterIP`, entrypoints on `:80`/`:443`, `*:80`/`*:443` confirmed via `ss` | k3s servicelb was **IPv4-only** (iptables DNAT, no v6 socket). This is now a hard host prerequisite under §7 |
 | Host sysctl | `net.ipv4.ip_unprivileged_port_start=0` | Traefik runs as uid 65532 and Kubernetes cannot grant `NET_BIND_SERVICE` to a non-root container; without this it crash-loops on `bind :80: permission denied` |
-| UDP ingress | **closed** on both families | `ufw allow 8443/udp` before Phase 1b; v4 and v6 rules are separate |
+| UDP ingress | **closed** on both families | `ufw allow 443/udp` before Phase 1b; v4 and v6 rules are separate, and a TCP rule does not cover UDP |
 | Local tooling | `kubectl` 1.36, `gh`, `docker`, Python 3.13; **no `helm`** | `helm lint` runs in CI and in Docker; install helm locally or accept CI-only verification |
 
 Portability: the **field machine is Windows 11** (that is where Teams stalls), so Windows is the
@@ -95,7 +95,7 @@ structure (see §4.7).
 │ connectiondoctor-agent (Win/macOS/Linux) │        │ Ingress (Traefik+cert-manager) :443 →     │
 │  ├─ sender child  (separate process)     │        │            Service :8080                  │
 │  │   • UDP v4 + v6 sockets (persistent)  │──UDP──►│ pod (hostNetwork, nodeSelector)           │
-│  │   • monotonic pacer, seq/ts per pkt   │◄─echo──│  :8443/udp  raw socket + cmsg timestamps  │
+│  │   • monotonic pacer, seq/ts per pkt   │◄─echo──│  :443/udp   raw socket + cmsg timestamps  │
 │  │   • send ledger (seq,perf_counter_ns) │        │  :8080/tcp  aiohttp: API + dashboard      │
 │  ├─ receiver child (separate process)    │◄─echo──│  relay: rx order index → echo same bytes  │
 │  │   • QPC recv ts, recv ledger          │        │  writer thread → SQLite(WAL) + JSONL.gz   │
@@ -114,7 +114,7 @@ and must survive as long as the session does). Modes are streams inside a proces
 
 Server tasks (one asyncio loop, plus one writer thread):
 
-1. **UDP receiver** (:8443) — raw dual-stack socket(s); drain until `EAGAIN`; per-packet cmsg
+1. **UDP receiver** (:443/udp) — raw dual-stack socket(s); drain until `EAGAIN`; per-packet cmsg
    extraction (kernel RX timestamp + `SO_RXQ_OVFL`); `/proc/net/udp` read for the socket-level drop
    counter; bounded ring per `(session, family, direction)`.
 2. **Relay/echo** — for every authenticated R1 packet: assign an arrival index, record the
@@ -841,7 +841,8 @@ Deploy the minimal chart (**hostNetwork + nodeSelector + ingress**) to
 after a 120 s pause, `doctor.9d3.de` serves HTTPS with a valid cert, and the pod's observed
 source address is the CGNAT exit (v4) vs the owner's native prefix (v6).
 Prerequisites: AAAA published on the wildcard (**done, verified** — §0); node IPv6 routable (**done**);
-`ufw allow 8443/udp` **and** `8080/tcp` on both families (**open**); the §7a host prerequisites
+`ufw allow 443/udp` on both families (**open**), plus `8080/tcp` only if the probe proves it is
+needed; the §7a host prerequisites
 re-checked, including that the v6 `*:443` listener survives a node reboot. Deviations are recorded explicitly, never papered over.
 
 **Admission during the spike:** the server boots `closed` and the console does not exist until Phase 5,
@@ -1060,7 +1061,7 @@ with `--create-namespace`.
 | `templates/udp-service.yaml`, rendered **only** when `service.udp.exposure=loadBalancer` (own name, own `udp:` values block; no `hostPort` in hostNetwork mode) | Traefik cannot carry UDP; must not inherit `service.port: 8080`. In the default hostNetwork mode a Service is unnecessary, so it is not rendered |
 | `hostNetwork: true`, `dnsPolicy: ClusterFirstWithHostNet`, `nodeSelector`, `fsGroup: 10001` | D4 — true source tuple for T3; `fsGroup` because a non-root uid must write the `local-path` PVC |
 | `service.udp.exposure: hostNetwork \| loadBalancer`, `externalTrafficPolicy: Local` (only ever `Local`), optional `loadBalancerIP` | Documented fallback path; `Cluster` is explicitly forbidden in comments |
-| `containerPort` 8443 (value; see open question 3); `hostPort` only in the LB fallback | Exposure |
+| `containerPort` 443/udp (value: `service.udp.port`, default 443); `hostPort` only in the LB fallback | Exposure |
 | `resources`: **identical to ShopBot** (requests 250m/1Gi, limits 2000m/3072Mi) — recorded here so nobody "optimises" the CPU limit later | CFS throttling drops packets → false loss |
 | `terminationGracePeriodSeconds: 45`, `startupProbe` | Flush rings to SQLite; survive slow PVC |
 | `securityContext`: non-root uid/gid 10001, `fsGroup: 10001`, `readOnlyRootFilesystem`, `drop: [ALL]`, `PYTHONDONTWRITEBYTECODE=1`, `/tmp` emptyDir | Hardening without breaking `python -m src.main` or the PVC write |
@@ -1077,9 +1078,10 @@ measurement, and both would look like a network fault.
 | Traefik runs with `hostNetwork: true` (HelmChartConfig, `ports.web.port: 80`, `ports.websecure.port: 443`, `service.spec.type: ClusterIP`) | k3s servicelb exposes ports by **IPv4 iptables DNAT only** — there is no v6 socket, so an AAAA record would resolve to nothing | `sudo ss -ltn \| grep -E ':(80\|443)'` → `*:80` and `*:443`; `curl -6 https://shopbot.9d3.de/health` → 200 |
 | `net.ipv4.ip_unprivileged_port_start=0` persisted in `/etc/sysctl.d/99-traefik-ports.conf` | Traefik runs as uid 65532; Kubernetes cannot grant `NET_BIND_SERVICE` to non-root, so it cannot bind :80/:443 | `sysctl net.ipv4.ip_unprivileged_port_start` → `0`; pod not in CrashLoopBackOff |
 | DNS: wildcard `A` + `AAAA` → this node, nothing per project | All subdomain management lives in Traefik | `dig +short AAAA doctor.9d3.de @1.1.1.1` matches the node's v6 |
-| `ufw allow 8443/udp` (v4 **and** v6 rules) | The measurement's ingest port | `sudo ufw status \| grep 8443` shows both families |
-| `ufw allow 8080/tcp` (both families) | With Traefik on `hostNetwork` it reaches the app as a **node** port, so ufw INPUT applies — unlike the old ClusterIP path | `curl -4/-6 https://<host>/health` → 200 after deploy |
-| Our pod uses `hostNetwork` too | Must not collide with Traefik's 80/443 | Our ports are 8080 (HTTP) and 8443 (UDP) — chart values enforce this |
+| `ufw allow 443/udp` (v4 **and** v6 rules) | The measurement's ingest port. A TCP rule does not cover UDP: ufw matches per protocol | `sudo ufw status \| grep '443/udp'` shows both families |
+| **Traefik must not enable HTTP/3** | HTTP/3 is QUIC on UDP/443 — the same socket our pod binds. k3s's bundled Traefik has it off by default; turning it on later would collide on this node | no `ports.websecure.http3` in the HelmChartConfig; our pod binds :443/udp without error |
+| `ufw allow 8080/tcp` (both families) — **verify before adding** | With Traefik on `hostNetwork` it may reach the app as a **node** port, so ufw INPUT could apply. Whether locally-generated traffic from the ingress pod to a hostNetwork endpoint trips INPUT on this kernel is an empirical question, not a certainty | Phase 1b tries without it; add the rule only if `https://<host>/health` is unreachable, and record which way it went |
+| Our pod uses `hostNetwork` too | Must not collide with Traefik's 80/443 | Our ports are 8080 (HTTP, node-internal) and **443/udp** (measurement) — chart values enforce this; TCP 80/443 stay Traefik's |
 
 `docs/runbook.md` carries this list as a pre-deploy checklist, and Phase 7's gate re-verifies it after a
 clean `helm upgrade` — because a rebuilt node recreates every one of these as a fresh failure.
@@ -1229,8 +1231,16 @@ throughput); cutting them is a stated scope decision, not an omission.
 
 1. ~~IPv6 / AAAA~~ — **resolved**: wildcard AAAA published, dual-stack verified (§0).
 2. ~~Single-node?~~ — **resolved**: one Contabo VPS (§0).
-3. Which UDP port may be opened on the node firewall (8443 default), and when — `ufw allow 8443/udp`
-   is still outstanding on both families.
+3. ~~Which UDP port~~ — **resolved (owner)**: **443/udp**, because a high port has no benefit and
+   buys a real risk. Rationale (§7a): 443/udp is what CGNAT and enterprise policy actually allow
+   (it is where QUIC lives), so a blocked high port would have produced a *false* "path broken"
+   reading — precisely the misdiagnosis class the brief forbids. One port number for the whole
+   product, one firewall rule per protocol, and the client learns the port at registration so it can
+   be moved server-side without a client release. Two constraints, both recorded: Traefik must not
+   enable HTTP/3 on this node, and binding a privileged port requires the
+   `ip_unprivileged_port_start=0` sysctl already present for Traefik. Stated honestly, not hidden:
+   measuring on 443/udp tests "does QUIC-shaped traffic flow", which is a good proxy for the *path*
+   but is **not** Teams' port set (3478–3481/udp, with a 443/tcp fallback).
 4. Is Python + a per-OS service unit acceptable (Task Scheduler / launchd / systemd --user), or is a
    single signed, self-contained binary needed for Windows?
    *Default: pip/pipx install + checked-in service units.*

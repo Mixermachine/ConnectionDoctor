@@ -92,7 +92,7 @@ class Settings(BaseSettings):
     # -- UDP measurement -------------------------------------------------------
     udp_enabled: bool = True
     udp_host: str = "0.0.0.0"
-    udp_port: int = 8443
+    udp_port: int = 443
     udp_v6_enabled: bool = True
 
     # -- storage ---------------------------------------------------------------
