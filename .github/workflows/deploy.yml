@@ -8,6 +8,9 @@ on:
   push:
     branches: ["main", "master"]
   pull_request:
+  # Manual trigger: needed when a deploy must be repeated without a new commit (and the only way to
+  # tell "push events are not being delivered" apart from "the workflow is broken").
+  workflow_dispatch:
 
 env:
   REGISTRY: ghcr.io
