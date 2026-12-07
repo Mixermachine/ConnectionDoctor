@@ -21,9 +21,10 @@ env:
   NAMESPACE: connectiondoctor
   RELEASE: connectiondoctor
 
-concurrency:
-  group: deploy-${{ github.ref }}
-  cancel-in-progress: false
+# No concurrency group: with `cancel-in-progress: false` a run that GitHub never starts sits at the
+# head of the group forever and silently blocks every later run. Serialising deploys is handled by
+# the k3s side instead (Recreate + an exclusive UDP bind means two deploys cannot both take effect).
+# Revisit only together with a bounded timeout.
 
 jobs:
   gate:
