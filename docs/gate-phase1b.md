@@ -1,13 +1,16 @@
 # Gate record — Phase 1b: external reachability
 
-Status: **IPv6 unavailable — recorded, not papered over.** IPv4 is live and verified; the v6 half of
-the differential is blocked below the node, so H1 (CGNAT vs native path) cannot be tested yet.
+Status: **transport proven on both families; the LAN-side probe still has to run.**
+IPv4 and IPv6 both serve `/health` 200 with a verified certificate. The fault that blocked v6 was the
+provider's next hop and it self-healed — see "IPv6: was broken upstream, now verified working".
+H1 (CGNAT vs native path) is testable again, but only from the house client.
 
-## Deployment verification (IPv4) — 2026-12-07
+## Deployment verification — 2026-12-07
 
 | Check | Result |
 |---|---|
 | `https://doctor.9d3.de/health` over **v4** | **200**, certificate verified, 118 ms |
+| `https://doctor.9d3.de/health` over **v6** | **200**, certificate verified, 47 ms (from the house client) |
 | `admission_state` on the deployed pod | `closed` (fail-closed) |
 | UDP sockets on the node | **v4 and v6 bound**, `rx_clock_source=kernel_rt`, `rxq_available=true`, rcvbuf 8 MiB |
 | Writer health | `errors=0 dropped=0` |
@@ -15,61 +18,59 @@ the differential is blocked below the node, so H1 (CGNAT vs native path) cannot 
 The node-level instrumentation is the important line: kernel RX timestamps and `SO_RXQ_OVFL` are
 live on the deployment, which is precisely what a GitHub runner could not prove.
 
-## IPv6: blocked below the node (open)
+## IPv6: was broken upstream, now verified working
 
-| Observation | Value |
+**Resolved 2026-12-08.** The fault was the provider's next hop, not the guest. It came back on its own
+(~23:41) while the route was still `via fe80::1` and nothing in the VM had been changed.
+
+Verified from the owner's house client, over IPv6:
+
+| Check | Result |
 |---|---|
-| `curl -6 https://doctor.9d3.de/health` | connection timeout |
-| `curl -6 https://shopbot.9d3.de/health` | connection timeout — **an existing project, so node/provider level** |
-| `curl -6 https://ipv6.google.com` and `cloudflare.com` | 200 — the measuring client's v6 egress works |
-| `curl -6 -k https://[2a02:c207:2330:8324::1]/` | timeout — rules out DNS |
-| `tracert -6` | path reaches Contabo (`2a02:c207::2:2101`), dies one hop before the host |
-| `tcpdump` on the node during the attempt | **0 packets captured** |
-| `ufw status` | 80/443 allowed on **both** families — not a firewall drop |
-| `ip -6 route` | `default via fe80::1 dev eth0` — route exists |
-| `kubectl get helmchartconfig traefik` | `hostNetwork: true` — config is correct |
-| `ss -tlnp \| grep :443` | `*:443` — Traefik is dual-stack |
+| `curl -6 https://doctor.9d3.de/health` | **200**, certificate verified, 47 ms |
+| `curl -6 https://shopbot.9d3.de/health` | **200** (the other project on the node) |
+| `curl -6 https://[2a02:c207:2330:8324::1]/health` | **404** — reaches Traefik, no Host match. Not a timeout |
+| Node: `curl -6 https://ipv6.google.com` | 200 |
+| 37 samples over ~6 min | 0 failures, neighbour state stable |
+| Durability | no runtime-only changes left behind (netplan untouched, no temp routes or sysctls), so boot state == verified-good state |
 
-Conclusion: every layer we control is correct. IPv6 does not arrive at the interface, so no chart,
-Traefik, or firewall change can recover it. Next discriminator on the node is
-`ip -6 addr show dev eth0` — a **`tentative` or `dadfailed`** address after a reboot would explain
-both the silent inbound drops and the unresponsive provider gateway.
+### Two premises from the earlier investigation were wrong
 
-**Impact, stated plainly:** the v4-vs-v6 differential is the instrument's primary hypothesis test.
-Until this is fixed, H1 cannot be tested at all, and any verdict that would have said "v4 broken,
-v6 clean" is unavailable. The instrument is not wrong in that state — it is *narrower*, and it must
-say so rather than report a single-family result as a complete one.
+Recorded because both looked like evidence and both pointed away from the real cause:
 
-## Pre-flight (node, outside Helm)
+1. **`00:c0:1d:c0:ff:ee` was read as a placeholder "c0ffee" MAC and therefore as a blackholed
+   gateway.** It is Contabo's real gateway: simultaneously `fe80::1` and `161.97.176.1`, which answers
+   ARP as REACHABLE the whole time. The `00:dc:00:00:00:02` device is a *different* upstream box
+   (`161.97.176.2` / `2a02:c207::2`, whose EUI-64 link-local is `fe80::2dc:ff:fe00:2`), so
+   "alternative next hop" was never an alternative — two distinct routers share the segment. That
+   hypothesis cost real time.
+2. **`ping6 fe80::1` → 100 % loss was treated as a failure signature.** It returns 100 % loss *now that
+   IPv6 is fully healthy*: that gateway does not answer ICMPv6 echo on its link-local address. The
+   datum was noise.
 
-| Item | Value | How |
-|---|---|---|
-| ufw state | `active`, `IPV6=yes`, default `deny (incoming)` | `ufw status verbose` |
-| Port free | `ss -lunp \| grep -w 8443` → nothing bound | measured |
-| Rule added | `Rule added` + **`Rule added (v6)`** | `ufw allow 8443/udp` |
-| Both families in the chains | _fill in_ `iptables -S ufw-user-input \| grep 8443` and `ip6tables -S ufw6-user-input \| grep 8443` | ground truth, not the rendered view |
-| `ip_unprivileged_port_start` | _fill in_ (needed by Traefik, **not** by us: our port is unprivileged) | `sysctl net.ipv4.ip_unprivileged_port_start` |
-| Traefik listeners | _fill in_ `ss -tlnp \| grep ':443'` → `*:443` | |
-| Traefik HTTP/3 | _fill in_ absent (if present, UDP/443 is taken — irrelevant at 8443, but record it) | `helmchartconfig traefik -o yaml` |
-| Wildcard DNS | _fill in_ `dig +short A/AAAA doctor.9d3.de` | |
-| Survives reboot | _fill in_ sysctl + `*:443` + AAAA re-checked after `reboot` | the one item that is currently assumption, not fact |
+### Consequence for the runbook
 
-## Probe run (`tools/phase1b_probe.py`, from the owner's LAN)
+**Never use ICMPv6 echo to the link-local gateway as an IPv6 health check.** Use an off-link v6
+destination (`curl -6 https://ipv6.google.com`), or an inbound request with a Host header. The
+in-guest route experiment (`via fe80::2dc:ff:fe00:2`) was noise on top of a provider outage; the
+original config was correct throughout.
 
-Paste the `--json` output verbatim. The interesting fields are `observed_after_first_burst`,
-`local_ports_before_pause`, `local_ports_after_pause` and `observed_after_pause`.
+### Still not claimed
 
-| Question | Answer | Evidence |
-|---|---|---|
-| HTTPS over v4 → 200 | | |
-| HTTPS over v6 → 200 | | |
-| Certificate valid for `doctor.9d3.de` | | |
-| UDP arrives over v4 | | observed tuple |
-| UDP arrives over v6 | | observed tuple |
-| v4 observed address class | | CGNAT (`100.64/10`) vs public |
-| v6 observed address class | | native prefix vs ULA |
-| Local socket port unchanged across the pause | | `local_ports_*` |
-| Server counted **zero** source changes across the pause | | `observed_after_pause[].pinned.source_change` |
+- **Reboot was not tested.** The config is durable by construction (nothing runtime-only was added),
+  but "survives a reboot" remains an inference, not a measurement. It stays on the checklist.
+- **The upstream outage has no root cause.** It self-healed, so there is nothing to fix, but it can
+  recur — and if it does, the symptom set below is what it looks like, so nobody re-litigates the
+  guest.
+
+### What an upstream outage of that hop looks like (for the next time)
+
+Every layer inside the VM looks correct — address `scope global`, not tentative, not dadfailed;
+`*:443` listening; ufw allowing both families on 80/443; valid route; ARP for the gateway's IPv4 side
+REACHABLE — while: `curl -6` to an off-link destination times out, `tcpdump` captures **0** inbound v6
+packets, and an external traceroute dies one hop before the host. **All v6 services on the node are
+affected, not one application.** That last point is the fastest discriminator between "our chart" and
+"the provider".
 
 ## The two conclusions this gate exists to settle
 
