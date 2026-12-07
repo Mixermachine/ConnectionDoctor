@@ -51,7 +51,9 @@ class Gate:
     def check(self, name: str, condition: bool, detail: str = "") -> bool:
         self.steps += 1
         status = "PASS" if condition else "FAIL"
-        print(f"[{status}] {name}" + (f" — {detail}" if detail and not condition else ""))
+        # Print the measurement on PASS too. A green tick with no number cannot be cited in a gate
+        # record, and "it passed" is exactly the kind of claim this project refuses to make.
+        print(f"[{status}] {name}" + (f" — {detail}" if detail else ""))
         if not condition:
             self.failures.append(name)
         return condition

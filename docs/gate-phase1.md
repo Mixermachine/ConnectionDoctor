@@ -23,9 +23,9 @@ guard.
 | Gate item | Result |
 |---|---|
 | 50 Hz loopback for 60 s, `ring_dropped == 0` | **100 datagrams at 50 Hz, `ring_dropped == 0`** in every bucket (`tests/integration/test_phase1_loopback.py`, and the live gate below) |
-| Zero-delta `rxq_dropped` | **verified as "unavailable", not as zero** on Windows (`rxq_available: false`); the positive delta proof is the Linux CI job (see below) |
+| Zero-delta `rxq_dropped` | **proven on Linux CI** (run 47900857361): `[PASS] SO_RXQ_OVFL delta is detected as a delta, not a boolean` — the kernel counter moved under a saturated 8 KiB buffer. On Windows the honest answer is "unavailable" (`rxq_available: false`), reported as `SKIP`, never as zero |
 | Correct rows in SQLite | **`rx + ring_dropped == accepted`**, streams persisted with their spare, salt/HKDF info persisted, audit rows present, plaintext token absent from the database and the audit trail |
-| Deliberate burst moves `SO_RXQ_OVFL` as a Δ, not a boolean | **deferred to the Linux runner** — the option does not exist on Windows. The delta arithmetic (cumulative baseline, wrap, counter reset) is unit-tested against synthetic values, and the live gate reports `SKIP` rather than a false `PASS` |
+| Deliberate burst moves `SO_RXQ_OVFL` as a Δ, not a boolean | **PASS on Linux CI** — gate now **31/31, zero skips**. See "the third bug" below for why the first attempt proved nothing |
 
 `tools/smoke_phase1.py` is the reproducible form of this gate: it spawns a real server, uses the real
 `src/cli.py` with the break-glass admin token, arms a grant, opens a session, sends real UDP, stops,
@@ -56,11 +56,36 @@ boots closed  →  device request is 503 closed  →  break-glass admin creates 
 3. **One malformed row discarded its whole write batch.** The writer now rolls back and retries
    row-by-row, so a single bad statement cannot remove the measurements batched with it.
 
+## CI results (GitHub Actions, run 47900857361)
+
+| Job | Result |
+|---|---|
+| gate / Linux (pytest + integration + live gate) | **PASS**, gate **31/31, 0 skipped** |
+| gate / windows-latest, macos-latest | PASS |
+| build-and-push → ghcr.io | PASS (`GITHUB_TOKEN` writes packages on this account; no PAT needed) |
+| deploy | stopped at the Secret preflight: `secret connectiondoctor-secrets is missing key CD_HMAC_SECRET in connectiondoctor` |
+
+### Three bugs CI found that a Windows-only run could not
+
+1. **The whole suite never ran.** The repository used git's SHA-256 object format, so commit ids were
+   64 hex characters and `actions/checkout` could not resolve them: `couldn't find remote ref <64-hex>`.
+   History was replayed into a SHA-1 repository with byte-identical blobs.
+2. **Integration tests could not observe the ingest path on Linux.** They were sync functions that
+   started the receiver on a throwaway loop. Windows hid it (no `add_reader` → thread fallback), so
+   every Linux assertion read `datagrams=0`. The tests are async now, so the selector path is
+   exercised on the platform the server actually runs on.
+3. **The `SO_RXQ_OVFL` check could never fire.** 6000 × 200 B is 1.2 MB against an 8 MiB buffer,
+   drained as fast as Python could send — so `rxq_dropped` was always 0 and the assertion proved
+   nothing. `CD_UDP_RCVBUF` is now a setting; the gate sets 4096 B and floods until a deadline.
+
+Point 3 is the one worth keeping: a test that passes for the wrong reason is worse than no test,
+because it converts "unproven" into "proven" without changing anything.
+
 ## What this run does not prove
 
-- **The deployment receive path.** Windows' proactor loop cannot `add_reader`, so locally the
-  receiver runs its thread fallback. The selector path and `SO_RXQ_OVFL` are exercised only by the
-  `linux` job in `.github/workflows/tests.yml`.
+- **The deployed receive path.** The Linux CI job proves the selector path and the counter in a
+  GitHub runner; it does not prove them on the node, behind Traefik's hostNetwork, with the real
+  firewall. That is what the deployed `/api/status` check and the Phase 1b probe are for.
 - **Python 3.11 specifics.** Local interpreter is 3.13; the image pins 3.11. CI covers it.
 - **Anything about the real network path** — that is Phase 1b, and it needs one dedicated UDP port
   open (v4 and v6) before it can run. Dedicated, not 443/udp: see §7a for the reasoning, including
