@@ -148,6 +148,7 @@ class Server:
                 host=settings.udp_host,
                 port=settings.udp_port,
                 v6_enabled=settings.udp_v6_enabled,
+                rcvbuf=settings.udp_rcvbuf,
             )
             try:
                 self.receiver.start()

@@ -125,7 +125,15 @@ class CumulativeCounter:
 class RxSocket:
     """A non-blocking UDP socket with whatever instrumentation the platform offers."""
 
-    def __init__(self, family: int, host: str, port: int, *, dual_stack: bool = False) -> None:
+    def __init__(
+        self,
+        family: int,
+        host: str,
+        port: int,
+        *,
+        dual_stack: bool = False,
+        rcvbuf: int | None = None,
+    ) -> None:
         self.family = family
         self.family_name = "v4" if family == socket.AF_INET else "v6"
         self.sock = socket.socket(family, socket.SOCK_DGRAM)
@@ -142,6 +150,7 @@ class RxSocket:
                 pass
         self.rxq_available = False
         self.ts_available = False
+        self.rcvbuf = -1
 
         # Kernel RX timestamps: software RX timestamps into the ancillary stream.
         if IS_LINUX:
@@ -168,12 +177,21 @@ class RxSocket:
 
         self.sock.bind((host, port))
         self.sock.setblocking(False)
-        # A large receive buffer buys time, not correctness: the counter above is what proves
-        # whether it was enough.
+        # A large receive buffer buys time, not correctness: the counter above is what proves whether
+        # it was enough. Setting it *before* bind would be marginally better, but SO_RCVBUF after
+        # bind still applies on Linux and the counter tells the truth either way.
         try:
-            self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 8 * 1024 * 1024)
+            self.sock.setsockopt(
+                socket.SOL_SOCKET, socket.SO_RCVBUF, max(4096, int(rcvbuf or 8 * 1024 * 1024))
+            )
         except OSError:
             pass
+        try:
+            self.rcvbuf = int(
+                self.sock.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF)
+            )
+        except OSError:
+            self.rcvbuf = -1
 
     @property
     def fileno(self) -> int:
@@ -274,6 +292,7 @@ class ReceiveInstruments:
     rx_clock_source: str
     rxq_available: bool
     drops: CumulativeCounter
+    rcvbuf: int = -1
 
     def report(self) -> dict[str, object]:
         return {
@@ -283,4 +302,5 @@ class ReceiveInstruments:
             "rxq_dropped_delta": self.drops.since_baseline,
             "rxq_observations": self.drops.observations,
             "rxq_counter_resets": self.drops.resets,
+            "rcvbuf_bytes": self.rcvbuf,
         }

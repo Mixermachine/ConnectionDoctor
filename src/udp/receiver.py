@@ -143,6 +143,7 @@ class Ingest:
                     rx_clock_source=rx_socket.rx_clock_source,
                     rxq_available=rx_socket.rxq_available,
                     drops=CumulativeCounter(),
+                    rcvbuf=rx_socket.rcvbuf,
                 ),
             )
             self.ledger.rx_clock_source = rx_socket.rx_clock_source
@@ -322,11 +323,13 @@ class ReceiverLoop:
         port: int,
         v6_enabled: bool = True,
         mode: str = "auto",
+        rcvbuf: int | None = None,
     ) -> None:
         self.ingest = ingest
         self.host = host
         self.port = port
         self.v6_enabled = v6_enabled
+        self.rcvbuf = rcvbuf
         self.requested_mode = mode
         self.mode = "unstarted"
         self.sockets: list[RxSocket] = []
@@ -343,11 +346,13 @@ class ReceiverLoop:
         import threading
 
         self._loop = asyncio.get_running_loop()
-        v4 = RxSocket(_socket.AF_INET, self.host, self.port)
+        v4 = RxSocket(_socket.AF_INET, self.host, self.port, rcvbuf=self.rcvbuf)
         self.sockets.append(v4)
         if self.v6_enabled:
             try:
-                self.sockets.append(RxSocket(_socket.AF_INET6, "::", self.port))
+                self.sockets.append(
+                    RxSocket(_socket.AF_INET6, "::", self.port, rcvbuf=self.rcvbuf)
+                )
             except OSError as exc:
                 log.warning("IPv6 UDP socket unavailable: %s", exc)
 
@@ -359,6 +364,7 @@ class ReceiverLoop:
                     rx_clock_source=rx.rx_clock_source,
                     rxq_available=rx.rxq_available,
                     drops=CumulativeCounter(),
+                    rcvbuf=rx.rcvbuf,
                 ),
             )
 
@@ -475,6 +481,7 @@ class ReceiverLoop:
                     "family": r.family_name,
                     "rx_clock_source": r.rx_clock_source,
                     "rxq_available": r.rxq_available,
+                    "rcvbuf_bytes": r.rcvbuf,
                 }
                 for r in self.sockets
             ],

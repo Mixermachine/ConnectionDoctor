@@ -94,6 +94,11 @@ class Settings(BaseSettings):
     udp_host: str = "0.0.0.0"
     udp_port: int = 8443
     udp_v6_enabled: bool = True
+    # Receive buffer. Default favours *not* dropping: a burst that overflows the kernel queue is
+    # indistinguishable from path loss at the application, so the instrument should be generous.
+    # The Phase 1 gate deliberately sets this small to prove SO_RXQ_OVFL moves when it does overflow
+    # (plan §6) — a counter nobody has ever seen increment is not a wired counter.
+    udp_rcvbuf: int = 8 * 1024 * 1024
 
     # -- storage ---------------------------------------------------------------
     data_dir: Path = Path("data")
