@@ -34,7 +34,7 @@ ENV PYTHONUNBUFFERED=1 \
     CD_DATA_DIR=/app/data \
     CD_API_HOST=0.0.0.0 \
     CD_API_PORT=8080 \
-    CD_UDP_PORT=443
+    CD_UDP_PORT=8443
 
 # Non-root, matching the chart's fsGroup/securityContext (uid/gid 10001).
 RUN groupadd --gid 10001 cd && \
@@ -43,6 +43,6 @@ RUN groupadd --gid 10001 cd && \
 USER 10001:10001
 
 EXPOSE 8080
-EXPOSE 443/udp
+EXPOSE 8443/udp
 
 CMD ["python", "-m", "src.main"]

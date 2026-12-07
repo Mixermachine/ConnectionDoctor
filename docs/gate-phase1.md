@@ -62,6 +62,6 @@ boots closed  →  device request is 503 closed  →  break-glass admin creates 
   receiver runs its thread fallback. The selector path and `SO_RXQ_OVFL` are exercised only by the
   `linux` job in `.github/workflows/tests.yml`.
 - **Python 3.11 specifics.** Local interpreter is 3.13; the image pins 3.11. CI covers it.
-- **Anything about the real network path** — that is Phase 1b, and it needs `ufw allow 443/udp`
-  (v4 and v6) before it can run. Port 443/udp, not a high port: see §7a for why, including the
-  caveat that it makes this a QUIC-shaped measurement rather than a Teams-port measurement.
+- **Anything about the real network path** — that is Phase 1b, and it needs one dedicated UDP port
+  open (v4 and v6) before it can run. Dedicated, not 443/udp: see §7a for the reasoning, including
+  why sharing the web port would confound an ingress regression with a measurement failure.
