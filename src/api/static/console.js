@@ -168,6 +168,94 @@ async function clientAction(clientId, action) {
   await loadClients();
 }
 
+/* -- sessions + per-mode dashboard ---------------------------------------- */
+async function loadSessions() {
+  const body = await api('/api/admin/sessions?limit=20');
+  const rows = body.sessions || [];
+  table(
+    el('sessions'),
+    ['id', 'device', 'state', 'modes', 'started'],
+    rows.map((r) => [r.session_id, r.device_label, r.state, (r.modes || []).join(','),
+      r.created_at]),
+    'No sessions have been recorded.'
+  );
+}
+
+async function loadDashboard(sessionId) {
+  const body = await api('/api/admin/sessions/' + sessionId + '/dashboard');
+  const host = el('dashboard');
+  host.textContent = '';
+
+  const summary = document.createElement('p');
+  summary.className = 'muted';
+  summary.textContent = 'measured: ' + (body.modes_measured.join(', ') || 'none') +
+    ' | not measured: ' + (body.modes_not_measured.map((m) => m.mode).join(', ') || 'none');
+  host.appendChild(summary);
+
+  const cards = document.createElement('div');
+  cards.className = 'cards';
+  body.cards.forEach((card) => {
+    const box = document.createElement('div');
+    box.className = card.measured ? 'card measured' : 'card not-measured';
+
+    const title = document.createElement('span');
+    title.className = 'label';
+    title.textContent = card.mode;
+    box.appendChild(title);
+
+    const verdict = document.createElement('span');
+    verdict.className = 'value';
+    /* Never a green tick for a mode that did not run: it says the word. */
+    verdict.textContent = card.measured ? 'measured' : 'not measured';
+    box.appendChild(verdict);
+
+    if (!card.measured && card.not_measured_reason) {
+      const why = document.createElement('span');
+      why.className = 'reason';
+      why.textContent = card.not_measured_reason;
+      box.appendChild(why);
+    }
+
+    Object.keys(card.families).forEach((family) => {
+      const row = card.families[family];
+      const line = document.createElement('span');
+      line.className = 'family';
+      line.textContent = family + ': rx ' + show(row.rx) +
+        ' | not arrived ' + show(row.not_arrived) +
+        ' | jitter ' + show(row.jitter_p50_ms) +
+        ' | max gap ' + show(row.max_gap_ms);
+      box.appendChild(line);
+    });
+
+    const gapLine = document.createElement('span');
+    gapLine.className = 'family';
+    gapLine.textContent = 'gaps: ' + show(card.gaps.count) +
+      (card.gaps.reason ? ' (' + card.gaps.reason + ')' : '');
+    box.appendChild(gapLine);
+
+    if (card.echo) {
+      const echo = document.createElement('span');
+      echo.className = 'family';
+      echo.textContent = 'echo: ' + show(card.echo.coverage_pct) + '% coverage' +
+        (card.echo.downlink_observable ? '' : ' (downlink unobservable: our own throttle)');
+      box.appendChild(echo);
+    }
+
+    if (card.markers.length) {
+      const marks = document.createElement('span');
+      marks.className = 'markers';
+      marks.textContent = card.markers.join(' · ');
+      box.appendChild(marks);
+    }
+    cards.appendChild(box);
+  });
+  host.appendChild(cards);
+}
+
+function show(value) {
+  return value === null || value === undefined ? 'unobserved' : String(value);
+}
+
 /* -- audit ---------------------------------------------------------------- */
 async function loadAudit() {
   const body = await api('/api/admin/audit?limit=200');
@@ -190,6 +278,7 @@ async function refresh() {
     await loadOverview();
     await loadRequests();
     await loadClients();
+    await loadSessions();
     await loadAudit();
     setStatus('loaded', false);
   } catch (err) {
@@ -215,6 +304,10 @@ document.addEventListener('DOMContentLoaded', () => {
   });
   el('refresh').addEventListener('click', refresh);
   el('create-client').addEventListener('click', createClient);
+  el('sessions').addEventListener('click', (event) => {
+    const id = event.target.getAttribute('data-session');
+    if (id) loadDashboard(id);
+  });
   el('requests').addEventListener('click', (event) => {
     const id = event.target.getAttribute('data-request');
     const action = event.target.getAttribute('data-action');

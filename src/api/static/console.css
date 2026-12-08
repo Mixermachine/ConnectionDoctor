@@ -11,3 +11,7 @@
 .status { min-height: 1.2rem; }
 .status.error { color: #f0883e; }
 .token { display: block; word-break: break-all; padding: 0.4rem; border: 1px dashed #2a2f37; }
+.card.not-measured { border-style: dashed; color: #8b949e; }
+.card .reason, .card .family, .card .markers { display: block; font-size: 0.8rem; margin-top: 0.3rem; color: #8b949e; }
+.card .markers { color: #f0883e; }
+.cards-host { margin: 0.5rem 0 1rem; }

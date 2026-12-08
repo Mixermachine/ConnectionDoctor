@@ -213,6 +213,14 @@ in this browser tab and is never written to a cookie or a server log. Close the 
 </section>
 
 <section>
+<h2>Sessions</h2>
+<div id="sessions" class="table-host"></div>
+<h3>Per-mode dashboard</h3>
+<p class="muted">A mode that was off says <strong>not measured</strong> in words. It is never a tick and never a zero.</p>
+<div id="dashboard" class="cards-host"></div>
+</section>
+
+<section>
 <h2>Audit</h2>
 <p class="muted">Append-only. This screen has no write path.</p>
 <div id="audit" class="table-host"></div>

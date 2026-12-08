@@ -687,6 +687,49 @@ def _audit_row(row: Any) -> dict[str, Any]:
 
 
 @require_admin
+async def admin_session_dashboard(request: web.Request) -> web.Response:
+    """Per-mode cards for one session, composed by `src.analysis.dashboard`.
+
+    Separate from `/analysis` on purpose: that route returns evidence for an analyser, this one returns
+    an answer for a person, and the two have different shapes and different consumers. Keeping them
+    apart means the dashboard cannot accidentally become the thing the analyser trusts.
+    """
+    repository = request.app.get("repository")
+    if repository is None:  # pragma: no cover - wiring bug
+        return _error("session store unavailable", status=503, code="unavailable")
+    try:
+        session_id = int(request.match_info["session_id"])
+    except ValueError:
+        raise web.HTTPBadRequest(reason="session_id must be an integer")
+    session = repository.session(session_id)
+    if session is None:
+        return _error("no such session", status=404, code="not_found")
+
+    from src.analysis.dashboard import build_mode_cards
+
+    payload = build_mode_cards(
+        session={
+            "session_id": session.session_id,
+            "modes": session.modes,
+            "state": session.state,
+        },
+        streams=[_row_dict(r) for r in repository.streams(session_id)],
+        buckets=[_row_dict(r) for r in repository.bucket_rows(session_id)],
+        gaps=[_row_dict(r) for r in repository.gaps(session_id)],
+        ledger_segments=[_row_dict(r) for r in repository.ledger_segments(session_id)],
+    )
+    payload["session"] = {
+        "session_id": session.session_id,
+        "device_label": session.device_label,
+        "created_at": session.created_at,
+        "closed_at": session.closed_at,
+        "state": session.state,
+        "grant_id": session.grant_id,
+    }
+    return _json(payload)
+
+
+@require_admin
 async def admin_audit(request: web.Request) -> web.Response:
     """Read-only over an append-only table. There is no POST, PUT or DELETE here, by design."""
     repository = request.app["repository"]
@@ -832,6 +875,7 @@ ROUTES: list[tuple[str, str, Any]] = [
     ("POST", "/api/admin/clients/{client_id}/revoke", revoke_client),
     ("GET", "/api/admin/sessions", admin_list_sessions),
     ("GET", "/api/admin/sessions/{session_id}/analysis", admin_session_analysis),
+    ("GET", "/api/admin/sessions/{session_id}/dashboard", admin_session_dashboard),
     ("GET", "/api/admin/audit", admin_audit),
     ("GET", "/api/admin/grants", admin_grants),
     ("GET", "/api/admin/server", admin_server),

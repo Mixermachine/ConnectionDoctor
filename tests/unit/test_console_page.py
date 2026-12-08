@@ -84,3 +84,18 @@ async def test_the_console_script_renders_unobserved_rather_than_zero(client) ->
 async def test_static_traversal_is_still_refused(client) -> None:
     resp = await client.get("/static/..%2Fconsole.js")
     assert resp.status == 404
+
+
+async def test_the_dashboard_never_paints_a_tick_for_an_unmeasured_mode(client) -> None:
+    """The gate's words: `not measured` for off modes. A zero would read as a clean measurement."""
+    text = await (await client.get("/static/console.js")).text()
+    assert "'not measured'" in text
+    assert "card.measured ? 'measured' : 'not measured'" in text
+    assert "not-measured" in text, "unmeasured cards must be styled differently, not merely labelled"
+
+
+async def test_the_shell_has_a_dashboard_host(client) -> None:
+    body = await (await client.get("/console")).text()
+    assert 'id="dashboard"' in body
+    assert 'id="sessions"' in body
+    assert "never a tick and never a zero" in body

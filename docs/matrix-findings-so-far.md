@@ -123,3 +123,27 @@ re-analysed and a disputed figure could not be re-checked. F9, F10 and F11 were 
 one stored cell; none of them would have been found by reading the code or by trusting a green run.
 
 The rule that follows: **a result must carry the evidence, not only the conclusion.**
+
+## F13 — the schema promised per-bucket jitter and gap, and nothing ever wrote them
+
+`buckets_1s.jitter_p50_ms` and `max_gap_ms` exist in the schema and are read by the dashboard, but no
+code in `src/` writes either column. Every real session therefore shows `unobserved` for both.
+
+That is the correct rendering of the evidence, and it is recorded rather than papered over: the honest
+fix is to compute them where the evidence exists (per-packet timings in the receiver, gap detection in
+`src/analysis/gaps.py`), not to print a zero.
+
+## F14 — `gap_events` is never written, so "0 gaps" was a claim we could not make
+
+`q_insert_gap` is defined in the repository and **called from nowhere**. The table is empty for every
+session in production.
+
+The dashboard initially rendered `gaps: 0` for such a session, which reads as "no gaps occurred" when
+in fact gaps were never recorded — the exact overstatement PROJECT-BRIEF §5 warns about, produced by
+the screen that is supposed to prevent it. Now:
+
+* no gap rows at all → `count: null` with `"absence of gaps is not observed"`;
+* any gap row → the recorder is proven active, so a per-mode `0` is a real answer.
+
+Wiring gap detection into the ingest path is outstanding work, and it is now named rather than
+assumed to exist.
