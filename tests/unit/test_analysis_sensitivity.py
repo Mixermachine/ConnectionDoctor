@@ -186,3 +186,100 @@ def test_either_kind_of_our_own_drop_vetoes_a_path_claim(drop_kind: str) -> None
 
     verdict = analyse(ledger, server)
     assert verdict["axis_a"] != "path", f"{drop_kind} was allowed to become a path claim: {verdict}"
+
+
+# ---------------------------------------------------------------------------------------
+# Shapes the owner might actually hit
+# ---------------------------------------------------------------------------------------
+
+
+def echoes(family: str, per_second: int, seconds: int, *, stop_after: int | None = None) -> list[dict]:
+    """Echo replies as the client recorded them, optionally stopping mid-run."""
+    out = []
+    for second in range(seconds):
+        if stop_after is not None and second >= stop_after:
+            continue
+        for i in range(per_second):
+            # The real client stamps every echo with mono_ns; without it the silence between replies
+            # cannot be measured at all, which is how this fixture first hid the bug it was written to
+            # expose.
+            out.append({
+                "family": family,
+                "stream_id": 1,
+                "seq": second * per_second + i + 1,
+                "mono_ns": second * 1_000_000_000 + i * (1_000_000_000 // per_second),
+                "rtt_ns": 1_000_000,
+            })
+    return out
+
+
+def test_a_mid_run_family_swap_is_attributed_to_the_family_that_stopped() -> None:
+    """v4 goes quiet from second 8; v6 carries on. The differential must name v4."""
+    ledger = sends("v4", 50, 20) + sends("v6", 50, 20)
+    short = {second: 0 for second in range(8, 20)}
+    server = buckets("v4", 50, 20, short=short) + buckets("v6", 50, 20)
+
+    verdict = analyse(ledger, server, families=("v4", "v6"))
+    assert verdict["axis_a"] == "path", verdict
+    assert verdict["axis_c"] == "family-specific", verdict
+    assert verdict["scope"] == "V4-ONLY", verdict
+
+
+def test_a_downlink_only_silence_is_not_reported_as_flowing() -> None:
+    """The uplink is intact and replies stop mid-run.
+
+    This is the half-open case that matters for a Teams call: the owner keeps talking and hears
+    nothing. A whole-run "did any echo ever arrive" test cannot see it.
+    """
+    ledger_sends = sends("v4", 50, 20)
+    payload = {
+        "sends": ledger_sends,
+        "echoes": echoes("v4", 50, 20, stop_after=8),
+        "stalls": [],
+        "missing": False,
+        "closed": True,
+    }
+    verdict = analyze_cell_evidence(
+        cell_id="downlink-stop",
+        ledger=payload,
+        server_analysis={"buckets_1s": buckets("v4", 50, 20)},
+        families=["v4"],
+    )
+    assert verdict["up"] != "silent", "the uplink was fine"
+    assert verdict["down"] != "flowing", (
+        f"replies stopped eight seconds in, yet the downlink is reported flowing: {verdict}"
+    )
+
+
+def test_a_quiet_uplink_is_reported_as_flowing_not_as_unobserved() -> None:
+    """`unobserved` for something that was observed is still a false statement about the run.
+
+    The down leg could say `flowing`; the up leg could only ever say `silent` or `unobserved`, so a run
+    where every send arrived still read `up: unobserved` and the notes said "unobserved leg(s): up,
+    down" about a session whose uplink was demonstrably fine.
+    """
+    # A downlink silence produces a full verdict, so both legs are stated.
+    verdict = analyze_cell_evidence(
+        cell_id="uplink-fine-downlink-silent",
+        ledger={"sends": sends("v4", 50, 20), "echoes": echoes("v4", 50, 20, stop_after=8),
+                "stalls": [], "missing": False, "closed": True},
+        server_analysis={"buckets_1s": buckets("v4", 50, 20)},
+        families=["v4"],
+    )
+    assert verdict["attributed"] is True, verdict
+    assert verdict["up"] == "flowing", verdict
+    assert verdict["down"] == "silent", verdict
+
+
+def test_a_clean_run_reports_nothing_at_all_rather_than_a_verdict_of_zeros() -> None:
+    """The quiet path is a short-circuit with no legs, which is stronger than legs saying `unobserved`."""
+    verdict = analyze_cell_evidence(
+        cell_id="quiet",
+        ledger={"sends": sends("v4", 50, 20), "echoes": echoes("v4", 50, 20), "stalls": [],
+                "missing": False, "closed": True},
+        server_analysis={"buckets_1s": buckets("v4", 50, 20)},
+        families=["v4"],
+    )
+    assert verdict["attributed"] is False
+    assert "up" not in verdict and "down" not in verdict
+    assert "no residual deficit" in verdict["reason"]

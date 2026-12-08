@@ -325,3 +325,37 @@ Two properties that make the rule trustworthy, and they are the reason it needs 
   cannot blame a family for our own silence.
 
 Specificity was re-checked afterwards with the full 31-cell loopback matrix.
+
+## F22 — a downlink that stopped mid-run was reported as `flowing`
+
+Same class as F21, one layer over. The `down` leg was decided by `echoes[f] == 0` -- "did any reply
+ever arrive on this family" -- so replies that stopped eight seconds into a twenty-second run left the
+downlink reading `flowing`.
+
+That is the half-open case the owner actually experiences in a Teams call: they keep talking, they hear
+nothing, and the instrument says the downlink is fine.
+
+A downlink silence is the same kind of object as an uplink one: an absence in TIME. `_downlink_silence_ms`
+measures the longest gap in reply arrivals -- including the tail, from the last reply to the last send,
+which is the silence that matters most and is invisible without that line -- against the threshold the
+gap module already uses (`max(100 ms, 3 x median spacing)`). No new number was invented.
+
+It also had to be measured *before* the quiet-path short-circuit, because a downlink silence has no
+count deficit and no uplink silence: the short-circuit returned "no residual deficit" without ever
+looking at the replies.
+
+Same case now: `up: flowing`, `down: silent`, and the note says
+"the reply stream stopped for 12000 ms while sends continued".
+
+## F23 — `up: unobserved` for an uplink that demonstrably flowed
+
+Found while fixing F22. The up leg could only ever be `silent` or `unobserved`, so a run where every
+send arrived still reported `up: unobserved`, and the verdict's own notes said "unobserved leg(s): up,
+down" about a session whose uplink was measured and fine.
+
+Being wrong in the modest direction is still being wrong, and it is the more insidious of the two: a
+reader learns to skip the leg fields because they never say anything positive. The leg now reports
+`flowing` when sends were received and nothing was short.
+
+The quiet path still reports nothing at all -- a short-circuit with no legs -- which is stronger than
+legs saying `unobserved`.

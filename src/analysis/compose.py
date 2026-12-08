@@ -77,6 +77,9 @@ def analyze_cell_evidence(
     families = list(families or sorted({str(s["family"]) for s in ledger.get("sends") or []}))
     buckets = [b for b in (server_analysis or {}).get("buckets_1s") or []]
     window = _completed_window(buckets, families)
+    # Measured here, before the quiet-path short-circuit: a downlink silence has no count deficit and
+    # no uplink silence, so the short-circuit would return "no residual deficit" and never look at it.
+    down_silence_ms = _downlink_silence_ms(ledger)
     sent, received, echoes, short = _counts(ledger, buckets, families, window)
 
     # A count deficit is not the only kind of silence. A client that stops sending for 5 s sends
@@ -116,7 +119,8 @@ def analyze_cell_evidence(
                 ],
             )
 
-    if not any(short.values()) and not client_silent and not server_silent:
+    if (not any(short.values()) and not client_silent and not server_silent
+            and not down_silence_ms):
         return {
             "cell_id": cell_id,
             "attributed": False,
@@ -176,7 +180,8 @@ def analyze_cell_evidence(
         family_flowing={f: received[f] > 0 for f in families},
         uplink_observed=any(received[f] == 0 for f in families),
         downlink_observed=(
-            None if downlink_unobservable else any(echoes[f] == 0 for f in families)
+            None if downlink_unobservable
+            else (any(echoes[f] == 0 for f in families) or bool(down_silence_ms))
         ),
     )
 
@@ -192,14 +197,29 @@ def analyze_cell_evidence(
     # The downlink leg must agree with echo_health. Reporting `down: flowing` while the server
     # throttled its own replies is the same false confidence in the other direction: the replies that
     # arrived do not prove the ones we suppressed were unnecessary.
+    # A downlink silence is the same kind of object as an uplink one: an observed absence in TIME.
+    # `echoes[f] == 0` is a whole-run test, so replies that stopped eight seconds into a twenty-second
+    # run were reported as `flowing` -- the half-open case the owner actually experiences.
     if downlink_unobservable:
         down_leg = "unobserved"
     elif any(echoes[f] == 0 for f in families):
         down_leg = "unobserved"
+    elif down_silence_ms:
+        down_leg = "silent"
     else:
         down_leg = "flowing"
+    # `up` could previously only be "silent" or "unobserved", so a run where every send arrived was
+    # reported as `up: unobserved`. That is honest about the absence of a fault and dishonest about the
+    # presence of a measurement -- and it produced "unobserved leg(s): up, down" for runs where the
+    # uplink demonstrably flowed.
+    if any(short.values()):
+        up_leg = "silent"
+    elif any(received[f] > 0 for f in families):
+        up_leg = "flowing"
+    else:
+        up_leg = "unobserved"
     legs = Legs(
-        up="silent" if any(short.values()) else "unobserved",
+        up=up_leg,
         down=down_leg,
     )
     final = classify(
@@ -245,6 +265,11 @@ def analyze_cell_evidence(
         "server_silent_seconds": server_silent,
         "note": "seconds are aligned by elapsed time on each side, not by wall clock",
     }
+    if down_silence_ms:
+        payload["notes"] = list(payload.get("notes") or []) + [
+            f"the reply stream stopped for {down_silence_ms:.0f} ms while sends continued: the "
+            "downlink was silent in that window"
+        ]
     if hole_ms:
         payload["notes"] = list(payload.get("notes") or []) + [
             f"the send ledger has a {hole_ms:.0f} ms hole: the client was not sending for part of "
@@ -417,3 +442,32 @@ def _family_impairment(
             if value == 0:
                 impaired[family] = True
     return impaired
+
+
+def _downlink_silence_ms(ledger: dict[str, Any]) -> float:
+    """The longest gap in reply arrivals, in ms, using the same rule as every other silence.
+
+    Threshold: `max(100 ms, 3 x the median reply spacing)`. It is the rule the gap module already
+    uses, applied to echoes instead of sends -- so a 1 Hz echo stream and a 50 Hz one are not judged by
+    the same millisecond count, and no new number had to be invented.
+
+    Returns 0.0 when there is not enough evidence to call anything a silence: fewer than two replies
+    means no interval exists, and reporting one would be an observation that was not made.
+    """
+    stamps = sorted(
+        int(e["mono_ns"]) for e in ledger.get("echoes") or [] if e.get("mono_ns") is not None
+    )
+    sends = sorted(
+        int(s["mono_ns"]) for s in ledger.get("sends") or [] if s.get("mono_ns") is not None
+    )
+    if len(stamps) < 2:
+        return 0.0
+    gaps = [b - a for a, b in zip(stamps, stamps[1:])]
+    # The tail counts: replies that stop never produce a "next reply", so the silence between the last
+    # reply and the last send is the one that matters most, and it is invisible without this line.
+    if sends and sends[-1] > stamps[-1]:
+        gaps.append(sends[-1] - stamps[-1])
+    longest = max(gaps)
+    typical = sorted(gaps)[len(gaps) // 2]
+    threshold = max(100_000_000, 3 * typical)
+    return round(longest / 1e6, 1) if longest > threshold else 0.0
