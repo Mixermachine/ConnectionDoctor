@@ -58,11 +58,34 @@ def test_the_summary_counts_what_will_actually_run() -> None:
     assert 4.5 < summary["hours"] < 5.5
 
 
-def test_the_rate_probe_is_short_on_purpose() -> None:
+def test_no_cell_requests_a_rate_the_server_refuses() -> None:
+    """Audio and soak are capped at 50 Hz; video and load at 200 Hz. A cell above its cap can never
+    start, and a cell that cannot start is not coverage."""
+    caps = {"audio": 50.0, "soak": 50.0, "video": 200.0, "load": 200.0}
+    for cell in expand_matrix(duration_s=600):
+        if cell.rate_hz is None:
+            continue
+        for mode in cell.modes:
+            cap = caps.get(mode, 50.0)
+            assert cell.rate_hz <= cap, (
+                f"{cell.cell_id} asks for {cell.rate_hz} Hz on {mode}, above its {cap} Hz cap"
+            )
+
+
+def test_the_rate_probe_uses_a_mode_that_permits_it() -> None:
     cells = {c.cell_id: c for c in expand_matrix(duration_s=600)}
     for cfg in FAMILY_CONFIGS:
-        assert cells[f"rate-{cfg}"].duration_s == 120
-        assert cells[f"rate-{cfg}"].rate_hz == 200.0
+        cell = cells[f"rate-{cfg}"]
+        assert cell.rate_hz == 200.0
+        assert cell.modes == ("video",), "audio at 200 Hz is refused by design"
+        assert cell.duration_s == 120
+
+
+def test_a_multi_mode_preset_does_not_borrow_another_modes_rate() -> None:
+    """Taking the maximum across modes applied video's 180 Hz to audio, which the server refuses."""
+    cells = {c.cell_id: c for c in expand_matrix(duration_s=600)}
+    meeting = cells["preset-meeting-v4"]
+    assert meeting.rate_hz is None, "a multi-mode preset must not impose one mode's rate on another"
 
 
 # ---------------------------------------------------------------------------------------

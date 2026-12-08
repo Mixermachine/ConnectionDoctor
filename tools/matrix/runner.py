@@ -138,9 +138,13 @@ def expand_matrix(duration_s: int = DEFAULT_DURATION_S) -> list[Cell]:
         )
 
     # B. Presets, as a client would actually ask for them.
+    #
+    # `rate_hz` is left None for multi-mode presets on purpose: taking the maximum across modes applied
+    # video's 180 Hz to audio, which the server refuses (audio is capped at 50 Hz). Each mode keeps its
+    # own rate from MODE_PARAMS; a preset must not average or maximise across them.
     for preset, modes in PRESETS.items():
         for cfg, families in FAMILY_CONFIGS.items():
-            rate = max(MODE_PARAMS[m]["rate_hz"] for m in modes)
+            single = modes[0] if len(modes) == 1 else None
             cells.append(
                 Cell(
                     cell_id=f"preset-{preset}-{cfg}",
@@ -148,8 +152,8 @@ def expand_matrix(duration_s: int = DEFAULT_DURATION_S) -> list[Cell]:
                     modes=modes,
                     families=families,
                     duration_s=duration_s,
-                    rate_hz=rate,
-                    pkt_size=max(MODE_PARAMS[m]["pkt_size"] for m in modes),
+                    rate_hz=MODE_PARAMS[single]["rate_hz"] if single else None,
+                    pkt_size=MODE_PARAMS[single]["pkt_size"] if single else 160,
                     notes=f"preset {preset}: {', '.join(modes)} on {cfg}",
                 )
             )
@@ -177,18 +181,24 @@ def expand_matrix(duration_s: int = DEFAULT_DURATION_S) -> list[Cell]:
             )
         )
 
-    # D. Rate probe: does the path (or the server) throttle above nominal?
+    # D. Rate probe: the top of the permitted range, not "above nominal audio".
+    #
+    # Audio is capped at 50 Hz by design (MAX_RATE_HZ_MEDIA) and `load` -- the only other burst mode --
+    # never auto-approves, which D5 excluded. Video is capped at 200 Hz (MAX_RATE_HZ_BURST), so the
+    # probe runs there. It answers "does anything throttle at the top of the range", which is a
+    # narrower question than the original "4x above nominal", and the cell says so.
     for cfg, families in FAMILY_CONFIGS.items():
         cells.append(
             Cell(
                 cell_id=f"rate-{cfg}",
                 kind="udp",
-                modes=("audio",),
+                modes=("video",),
                 families=families,
                 duration_s=RATE_PROBE_SECONDS,
                 rate_hz=RATE_PROBE_HZ,
-                pkt_size=160,
-                notes="200 Hz for 120 s: throttle or absorb?",
+                pkt_size=MODE_PARAMS["video"]["pkt_size"],
+                notes="200 Hz video for 120 s: the server's burst cap, since audio above 50 Hz is "
+                      "refused by design",
             )
         )
     return cells

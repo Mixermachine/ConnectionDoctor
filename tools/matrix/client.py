@@ -382,6 +382,11 @@ class MatrixClient:
 
     def _send_loop(self, stream: StreamSpec, family: str, deadline: float) -> None:
         interval = 1.0 / stream.rate_hz
+        # The watchdog must scale with the cadence. A fixed 250 ms marked EVERY 1 Hz soak send as a
+        # stall (11 "stalls" in a 12 s run), which would have filled a night's soak cells with false
+        # client-side exclusions. Same class as the clock-cadence bug: a threshold is meaningless
+        # without knowing the period it is measured against.
+        stall_threshold = max(self.stall_threshold_s, 3.0 * interval)
         next_at = self.clock()
         # A watchdog on *progress*, not on schedule anchoring. Anchoring the check to `next_at`
         # missed a suspend that happened before the first send -- exactly the window in which
@@ -408,7 +413,7 @@ class MatrixClient:
                 self.sleeper(min(interval, max(0.01, self.suppress_until - now)))
                 continue
             gap = now - last_tick
-            if gap > self.stall_threshold_s:
+            if gap > stall_threshold:
                 # We were not scheduled. That is our failure, recorded as ours.
                 self.stalls += 1
                 self.ledger.write(

@@ -333,8 +333,19 @@ def tls_handshake(host: str, family: str) -> dict[str, Any]:
     try:
         with socket.socket(af, socket.SOCK_STREAM) as raw:
             raw.settimeout(15)
+            # CONNECT first. The first version wrapped an unconnected socket, so the handshake never
+            # happened, `version()` returned None, and the probe reported success in 1.16 ms against a
+            # port with no TLS listener at all. A probe that cannot fail is not a probe.
+            raw.connect((host, 443))
             with context.wrap_socket(raw, server_hostname=host) as tls:
                 version = tls.version()
+        if not version:
+            return {
+                "family": family,
+                "ok": False,
+                "error": "the connection produced no TLS version",
+                "note": "substitute for the missing WebSocket route; measures the TLS handshake",
+            }
         return {
             "family": family,
             "ok": True,
