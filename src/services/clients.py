@@ -39,17 +39,26 @@ TOKEN_BYTES = 32
 
 
 class RegistryError(RuntimeError):
-    """Base class for registry refusals."""
+    """Base class for registry refusals.
+
+    `code` exists because the routes map this straight onto a JSON error body. It did not, and
+    `revoke`/`delete` therefore raised AttributeError while formatting the refusal: the last-admin
+    guard answered **500 instead of 409**, which looks like a broken server rather than a refusal the
+    operator should understand. A guard that cannot report itself is not a guard.
+    """
 
     status = 400
+    code = "registry_error"
 
 
 class NotFound(RegistryError):
     status = 404
+    code = "not_found"
 
 
 class Conflict(RegistryError):
     status = 409
+    code = "conflict"
 
 
 class Unauthorized(RegistryError):

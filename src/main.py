@@ -198,6 +198,9 @@ class Server:
         app["registry"] = self.registry
         app["sessions"] = self.service
         app["state"] = STATE
+        # The console's server view reads this. It was never set here, so the route answered 500 on a
+        # real process while passing its own test -- the test injected the key the app forgot.
+        app["settings"] = settings
         app["ingest"] = self.ingest
         # One read-only connection for the API. WAL means a reader never blocks the writer, and a
         # separate connection means an API query cannot be serialised behind a write batch.

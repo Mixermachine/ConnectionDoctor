@@ -324,6 +324,15 @@ class Repository:
         ).fetchone()
         return int(row["n"]) if row else 0
 
+    def grant_history(self) -> list[sqlite3.Row]:
+        """What each grant actually produced. Grouped from sessions, the durable record."""
+        return self._conn.execute(
+            "SELECT grant_id, COUNT(*) AS sessions, MIN(created_at) AS first_started_at,"
+            " MAX(created_at) AS last_started_at"
+            " FROM sessions WHERE grant_id IS NOT NULL GROUP BY grant_id"
+            " ORDER BY last_started_at DESC"
+        ).fetchall()
+
     def audit_page(self, limit: int = 200, offset: int = 0) -> list[sqlite3.Row]:
         return self._conn.execute(
             "SELECT * FROM admin_audit ORDER BY id DESC LIMIT ? OFFSET ?", (limit, offset)

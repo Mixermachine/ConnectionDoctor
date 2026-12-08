@@ -15,7 +15,13 @@ from typing import Any
 
 from aiohttp import web
 
-from config.settings import ALL_MODES, NEVER_AUTO_APPROVE, PRESETS, project_session_bytes
+from config.settings import (
+    ALL_MODES,
+    NEVER_AUTO_APPROVE,
+    PRESETS,
+    UDP_MODES,
+    project_session_bytes,
+)
 from src.api.auth import actor_of, require_admin, require_device, src_ip_of
 from src.services.clients import RegistryError
 from src.services.sessions import AdmissionError, ModeRequest
@@ -635,6 +641,176 @@ async def admin_session_analysis(request: web.Request) -> web.Response:
     return _json(payload or {})
 
 
+
+# ---------------------------------------------------------------------------------------
+# Phase 5a: the read surfaces the console needs, and the one delete that has a guard.
+# ---------------------------------------------------------------------------------------
+
+AUDIT_PAGE_MAX = 500
+"""The audit page is clamped: the caller supplies the number, and an unbounded LIMIT on an
+append-only table that only grows is a memory exhaustion with a friendly name."""
+
+
+def _audit_row(row: Any) -> dict[str, Any]:
+    """One audit row, with any credential-shaped field removed before it leaves the process.
+
+    The audit trail records that a token was created, never the token. If a future change ever puts a
+    secret in `detail`, this is the second line of defence and it is deliberate: an audit screen is
+    exactly where a leaked token would sit unnoticed.
+    """
+    detail = row["detail"]
+    try:
+        import json as _json_mod
+
+        parsed = _json_mod.loads(detail) if isinstance(detail, str) and detail else (detail or {})
+    except ValueError:
+        parsed = {"unparsed": detail}
+    if isinstance(parsed, dict):
+        parsed = {
+            key: ("[redacted]" if any(word in key.lower() for word in
+                                     ("token", "secret", "password", "plaintext", "hash"))
+                  else value)
+            for key, value in parsed.items()
+        }
+    return {
+        "id": row["id"],
+        "ts": row["ts"],
+        "ts_iso": row["ts_iso"],
+        "actor": row["actor"],
+        "actor_kind": row["actor_kind"],
+        "action": row["action"],
+        "target": row["target"],
+        "outcome": row["outcome"],
+        "src_ip": row["src_ip"],
+        "detail": parsed,
+    }
+
+
+@require_admin
+async def admin_audit(request: web.Request) -> web.Response:
+    """Read-only over an append-only table. There is no POST, PUT or DELETE here, by design."""
+    repository = request.app["repository"]
+    try:
+        limit = int(request.query.get("limit", "200"))
+        offset = int(request.query.get("offset", "0"))
+    except ValueError:
+        return _error("limit and offset must be integers", status=400, code="bad_request")
+    limit = max(1, min(limit, AUDIT_PAGE_MAX))
+    offset = max(0, offset)
+    rows = [_audit_row(row) for row in repository.audit_page(limit=limit, offset=offset)]
+    return _json({"audit": rows, "limit": limit, "offset": offset, "read_only": True})
+
+
+@require_admin
+async def admin_grants(request: web.Request) -> web.Response:
+    """The active grant, and what past grants actually produced.
+
+    The history comes from the sessions table rather than a grants table, because the grant is
+    process-lifetime state (a deploy clears it) and a session row is the durable record of what it
+    permitted. A grant with no sessions is shown as exactly that, not as "unused".
+    """
+    sessions = request.app["sessions"]
+    repository = request.app["repository"]
+    snapshot = sessions.admission.snapshot()
+    history: dict[str, dict[str, Any]] = {}
+    for row in repository.grant_history():
+        history[row["grant_id"]] = {
+            "grant_id": row["grant_id"],
+            "sessions": row["sessions"],
+            "first_started_at": row["first_started_at"],
+            "last_started_at": row["last_started_at"],
+        }
+    active = snapshot.get("grant")
+    if active:
+        history.setdefault(
+            active["grant_id"],
+            {"grant_id": active["grant_id"], "sessions": 0,
+             "first_started_at": None, "last_started_at": None},
+        )
+    return _json(
+        {
+            "active": active,
+            "admission_state": snapshot["state"],
+            "history": sorted(
+                history.values(), key=lambda item: item["last_started_at"] or 0, reverse=True
+            ),
+        }
+    )
+
+
+SERVER_FIELDS = (
+    "environment",
+    "udp_port",
+    "api_port",
+    "api_host",
+    "admit_all",
+    "echo_max_hz",
+    "echo_queue_max",
+    "session_byte_budget",
+    "session_max_duration_s",
+    "gap_threshold_ms",
+    "max_rate_hz_media",
+    "max_rate_hz_burst",
+    "retention_days",
+    "retention_bytes",
+)
+
+
+@require_admin
+async def admin_server(request: web.Request) -> web.Response:
+    """What this server is configured to do, by whitelist.
+
+    A whitelist, not a blacklist: a setting added later is invisible here until someone decides it is
+    safe to show, which is the correct default for a page that renders in a browser. The HMAC secret,
+    the bootstrap hash and any token never appear because they are not in the list.
+    """
+    settings = request.app["settings"]
+    shown = {}
+    for name in SERVER_FIELDS:
+        if hasattr(settings, name):
+            shown[name] = getattr(settings, name)
+    # ALL_MODES holds names, not objects: `mode.name` was an AttributeError that turned this view
+    # into a 500. The defaults come from ModeRequest, so this view cannot drift from what a request
+    # actually gets.
+    modes = [
+        {
+            "name": name,
+            "udp": name in UDP_MODES,
+            "families": list(ModeRequest(name=name).families),
+            "default_rate_hz": ModeRequest(name=name).normalised().rate_hz,
+            "never_auto_approve": name in NEVER_AUTO_APPROVE,
+        }
+        for name in ALL_MODES
+    ]
+    snapshot = request.app["sessions"].admission.snapshot()
+    return _json(
+        {
+            "settings": shown,
+            "modes": modes,
+            "presets": {name: list(names) for name, names in PRESETS.items()},
+            "admission": snapshot,
+            "build_sha": request.app.get("build_sha", "unknown"),
+        }
+    )
+
+
+@require_admin
+async def delete_client(request: web.Request) -> web.Response:
+    """Deleting a token. The last-admin guard is in the registry, not here.
+
+    Sessions reference clients with ON DELETE SET NULL, so measurement rows survive the deletion --
+    evidence outlives the credential that produced it.
+    """
+    registry = request.app["registry"]
+    auth = request["auth"]
+    client_id = int(request.match_info["client_id"])
+    try:
+        registry.delete(client_id, actor=auth.label, src_ip=src_ip_of(request))
+    except RegistryError as exc:
+        return _error(str(exc), status=exc.status, code=exc.code)
+    return _json({"deleted": True, "client_id": client_id})
+
+
 ROUTES: list[tuple[str, str, Any]] = [
     ("GET", "/api/sessions/{session_id}", session_detail),
     ("GET", "/api/sessions/{session_id}/analysis", my_session_analysis),
@@ -656,4 +832,8 @@ ROUTES: list[tuple[str, str, Any]] = [
     ("POST", "/api/admin/clients/{client_id}/revoke", revoke_client),
     ("GET", "/api/admin/sessions", admin_list_sessions),
     ("GET", "/api/admin/sessions/{session_id}/analysis", admin_session_analysis),
+    ("GET", "/api/admin/audit", admin_audit),
+    ("GET", "/api/admin/grants", admin_grants),
+    ("GET", "/api/admin/server", admin_server),
+    ("DELETE", "/api/admin/clients/{client_id}", delete_client),
 ]
