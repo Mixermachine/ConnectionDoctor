@@ -407,3 +407,30 @@ The fix is to give away the **first and last second on each side**. Both edges a
 clocks disagree, so discarding them removes the disagreement instead of estimating it. The cost is real
 and stated: a silence at the very start or end of a run is not counted by this comparison -- which is
 why the gap list, not the window, is the authority on individual silences.
+
+## F27 — one packet short out of 23 800 was reported as a path fault
+
+Caught by the matrix immediately after F26, which is the only reason it was caught at all.
+
+Evidence from the `rate-dual` cell on loopback: `sent 23 800, received 23 799`, and the verdict came
+back `axis_a: path`, `up: silent`. One packet. 0.0042 %.
+
+`short` was a bare `received < sent`. That is not a measurement, it is a coin flip that lands on
+"fault" for any long run, because a few packets per run always cross a second boundary. Every real
+24000-packet run would have claimed a path fault.
+
+A deficit is now graded in **time**, using the threshold this project already applies to silences:
+`max(100 ms, 3 x the stream's spacing)`.
+
+| case | deficit | verdict |
+|---|---|---|
+| 1 packet missing at 200 Hz | 5 ms | not a finding |
+| 30 packets missing at 50 Hz | 600 ms | path |
+| 2 seconds missing at 50 Hz | 2000 ms | path |
+| 1 packet missing at 1 Hz | 1000 ms | path |
+
+The rule reads the same in every row: the comparison is in the unit the verdict is about. No new number
+was introduced, and the 1 Hz row is the one that shows why counts alone cannot work -- one packet there
+is a whole second of silence.
+
+Re-analysis of the stored cell after the fix: `attributed: False`, "no residual deficit".

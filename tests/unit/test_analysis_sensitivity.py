@@ -386,3 +386,32 @@ def test_a_clock_offset_does_not_move_an_unrelated_drop_into_the_fault_second() 
 
     verdict = analyse(ledger, server)
     assert verdict["axis_a"] == "path", verdict
+
+
+def test_one_packet_short_is_not_a_path_finding() -> None:
+    """Measured on a real loopback cell: 23 799 of 23 800 arrived at 200 Hz and it claimed `path`.
+
+    A bare `received < sent` cannot tell a second-boundary artefact from a stall, and every long run
+    has a few boundary artefacts. The deficit is graded in time now: one packet at 200 Hz is 5 ms,
+    well under the 100 ms floor this project already uses for a silence.
+    """
+    ledger = sends("v4", 200, 120)
+    verdict = analyse(ledger, buckets("v4", 200, 120, short={60: 199}))
+    assert verdict["attributed"] is False, (
+        f"one packet out of {len(ledger)} was reported as a path fault: {verdict}"
+    )
+
+
+def test_a_deficit_that_is_a_real_silence_is_still_a_path_finding() -> None:
+    """The threshold must not be so generous that a two-second blackout slips through."""
+    ledger = sends("v4", 50, 20)
+    verdict = analyse(ledger, buckets("v4", 50, 20, short={8: 0, 9: 0}))
+    assert verdict["attributed"] is True, verdict
+    assert verdict["axis_a"] == "path", verdict
+
+
+def test_a_single_packet_at_one_hertz_is_a_real_finding() -> None:
+    """The rule is in time, not in counts: one missing second IS a silence at 1 Hz."""
+    ledger = sends("v4", 1, 20)
+    verdict = analyse(ledger, buckets("v4", 1, 20, short={9: 0}))
+    assert verdict["attributed"] is True, verdict

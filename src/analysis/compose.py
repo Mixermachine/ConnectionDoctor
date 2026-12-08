@@ -66,8 +66,37 @@ def _counts(
             [e for e in ledger.get("echoes") or [] if str(e["family"]) == family]
         )
         if sent[family] > 0:
-            short[family] = received[family] < sent[family]
+            short[family] = _is_short(
+                sent=sent[family], received=received[family], window=window
+            )
     return sent, received, echoes, short
+
+
+def _is_short(*, sent: int, received: int, window: tuple[int, int] | None) -> bool:
+    """Whether the deficit is big enough to be a silence, measured in TIME.
+
+    A bare `received < sent` was a hair trigger: one packet short out of 23 800 on a 200 Hz dual-family
+    cell -- a second-boundary artefact -- was reported as `axis_a: path` with `up: silent`. Any real run
+    would eventually claim a path fault from a rounding difference.
+
+    A deficit is graded with the threshold this project already uses for silences:
+    `max(100 ms, 3 x the stream's spacing)`. One packet at 200 Hz is 5 ms and is not a finding; thirty
+    packets at 50 Hz is 600 ms and is. No new number is introduced, and the comparison is in the unit
+    the verdict is about -- time, not counts.
+    """
+    missing = sent - received
+    if missing <= 0:
+        return False
+    if window is None:
+        # No window means no rate to convert with; fall back to counts rather than invent a rate.
+        return missing > 0
+    seconds = max(1, window[1] - window[0])
+    rate = sent / seconds
+    if rate <= 0:
+        return missing > 0
+    spacing_ms = 1000.0 / rate
+    deficit_ms = missing / rate * 1000.0
+    return deficit_ms >= max(100.0, 3.0 * spacing_ms)
 
 
 def analyze_cell_evidence(
