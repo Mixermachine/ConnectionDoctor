@@ -225,3 +225,30 @@ afterwards: **608 sends, 608 echoes, 0 unknown, 0 sends without a reply.**
 Unmatched replies are now written to the ledger as `echo_unknown` rows instead of only being counted.
 A reply we cannot match is evidence — of a duplicate, of a race, or of a bug — and a counter nobody can
 trace afterwards is how this one stayed invisible.
+
+## F19 — `STALL` and `DEGRADED` are defined states that nothing ever sets
+
+`verdict.STATES` lists eleven states, and `is_network_finding` returns true only for `STALL` and
+`DEGRADED`. No client code path produces either. Verified by running the real agent:
+
+* during a run it publishes `OK` on every tick, with counters and a session layer;
+* at the end it publishes `STOPPED`;
+* a suppressed run (`--demo-drop 3`) still ends at `STOPPED`, with `A:client-send-stall` in the verdict.
+
+So `is_network_finding` is **always false in practice**, and an owner watching the UI during a Teams
+call sees `OK` while the line is stalling. The verdict arrives only after the session ends.
+
+That is not a false statement — the UI never claims a network finding it cannot support — but it is a
+silent absence, and the plan's §4.9 five-state model implies the states are reachable.
+
+What a live state may and may not say, before anyone implements it:
+
+* **may** report a locally observed fact: "sending, and no echo has returned for N seconds";
+* **may not** call that a network finding, because the cause could be our own echo path, a server
+  throttle (`echo_throttled`), or a client that stopped reading;
+* therefore a live `DEGRADED` would have to carry `is_network_finding: false` and a note saying
+  attribution is pending — otherwise the UI would display exactly the overstatement this project
+  exists to prevent.
+
+Recorded rather than half-implemented: a live state without that distinction would be worse than the
+honest `OK`, because it would look like a finding.
