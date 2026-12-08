@@ -307,3 +307,28 @@ def test_peek_does_not_require_the_key() -> None:
     head = peek(wire)
     assert head.seq == 5
     assert head.session_id == 0xDEADBEEFCAFEF00D
+
+
+def test_the_status_report_carries_the_echo_counters(state) -> None:
+    """If the downlink is not in /api/status, nobody can tell it apart from "not configured".
+
+    This is a regression test for a silent no-op: the echo block was implemented and committed but
+    the report edit never applied, so the deployed server showed no echo section at all and the
+    only way to notice was to read the JSON by hand.
+    """
+    from src.udp.receiver import ReceiverLoop
+
+    class NoIngest:
+        instruments: dict = {}
+
+    loop = ReceiverLoop(ingest=NoIngest(), host="127.0.0.1", port=0, v6_enabled=False)
+    assert loop.report()["echo"] is None, "no sender must read as null, not as zeros"
+
+    echo = EchoSender(state=state)
+    echo.attach("v4", FakeSock())
+    loop.echo = echo
+    report = loop.report()["echo"]
+    assert report is not None
+    assert report["families"] == ["v4"]
+    assert report["echo_tx"] == 0
+    assert report["closed"] is False

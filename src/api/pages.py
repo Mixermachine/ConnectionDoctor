@@ -38,6 +38,27 @@ def _fmt_uptime(seconds: float) -> str:
     return f"{hours:02d}:{minutes:02d}:{secs:02d}"
 
 
+def _echo_summary(echo: Any) -> str:
+    """The return path, stated honestly.
+
+    Three states matter and must not collapse into one another: no sender at all (the downlink is
+    not implemented or not wired), a sender that has sent nothing (the return path has never been
+    exercised -- not "clean"), and a sender with traffic.
+    """
+    if not echo:
+        return "not configured"
+    sent = int(echo.get("echo_tx", 0))
+    dropped = int(echo.get("echo_tx_dropped", 0))
+    suppressed = int(echo.get("echo_suppressed", 0))
+    families = ", ".join(echo.get("families") or []) or "none"
+    if sent == 0 and dropped == 0 and suppressed == 0:
+        return f"idle on {html.escape(families)} -- never exercised"
+    return (
+        f"{sent:,} sent, {dropped:,} dropped, {suppressed:,} suppressed "
+        f"on {html.escape(families)}"
+    )
+
+
 def render_status_page(state: dict[str, Any]) -> str:
     admission = str(state.get("admission_state", "closed"))
     label, explanation = _STATE_COPY.get(admission, (admission.upper(), ""))
@@ -71,6 +92,7 @@ def render_status_page(state: dict[str, Any]) -> str:
         ("Ring drops", f"{int(state.get('ring_dropped', 0)):,}"),
         ("Writer", f"{int(writer.get('written', 0)):,} rows, "
                    f"{int(writer.get('errors', 0))} errors, depth {int(writer.get('depth', 0))}"),
+        ("Downlink echo", _echo_summary(receiver.get("echo"))),
     ]
     table = "\n".join(
         f'<tr><th scope="row">{html.escape(k)}</th><td class="mono">{v}</td></tr>' for k, v in rows

@@ -549,4 +549,8 @@ class ReceiverLoop:
             "datagrams": self.datagrams,
             "drain_calls": self.drain_calls,
             "max_drain_per_call": self.max_drain_per_call,
+            # The downlink's own counters. Without them /api/status cannot distinguish "no echo was
+            # configured" from "echo is failing", and the status page would imply the return path
+            # was checked when it was never exercised.
+            "echo": self.echo.report() if self.echo is not None else None,
         }

@@ -153,3 +153,30 @@ def test_status_page_says_so_when_no_socket_is_bound() -> None:
         {"version": "0.1.0", "uptime_s": 1.0, "admission_state": "closed", "components": {}}
     )
     assert "no socket bound" in body
+
+
+def test_status_page_distinguishes_no_echo_from_unexercised_echo() -> None:
+    """'not configured', 'never exercised' and 'sent N' are three different claims.
+
+    Collapsing them would repeat the 'drops unknown' mistake in the other direction: a page showing
+    "0 sent" for a server with no downlink would read as a clean return path.
+    """
+    from src.api.pages import render_status_page
+
+    def page(echo):
+        return render_status_page(
+            {
+                "version": "0.1.0",
+                "uptime_s": 5.0,
+                "admission_state": "closed",
+                "components": {"receive": {"receiver": {"mode": "selector", "echo": echo}}},
+            }
+        )
+
+    assert "not configured" in page(None)
+    assert "never exercised" in page(
+        {"echo_tx": 0, "echo_tx_dropped": 0, "echo_suppressed": 0, "families": ["v4"]}
+    )
+    active = page({"echo_tx": 1200, "echo_tx_dropped": 3, "echo_suppressed": 0, "families": ["v4"]})
+    assert "1,200 sent" in active
+    assert "3 dropped" in active
