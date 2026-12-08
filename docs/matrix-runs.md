@@ -124,3 +124,20 @@ knowing:
 GitHub never starts would sit at the head of the group and silently block later runs). Serialising
 deploys is left to the k3s side: `Recreate` plus an exclusive UDP bind means two deploys cannot both
 take effect.
+
+## Watching a deploy: use the commit, not the newest run
+
+A watcher attached with `.workflow_runs[0].id` immediately after a push reported a failure that never
+happened: it was watching run `48032797211`, which does not exist. The API returned the *previous*
+run's id at the moment of the query, and `gh run watch` exits non-zero on a 404.
+
+The reliable form asks for the run that belongs to the commit:
+
+```bash
+gh run list --commit "$(git rev-parse HEAD)" --limit 1 --json databaseId --jq '.[0].databaseId'
+gh run watch <id> --exit-status
+```
+
+Same lesson as the cancellation note above: a red X in a watcher is a claim about *something*, and it is
+worth confirming which thing before believing it. Here the code was fine, the deploy succeeded, and live
+matched `HEAD` afterwards.
