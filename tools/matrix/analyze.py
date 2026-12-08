@@ -316,6 +316,8 @@ def cell_verdict(
     server_analysis: dict[str, Any] | None,
     *,
     families: Iterable[str] | None = None,
+    echo_throttled: int = 0,
+    echo_dropped: int = 0,
 ) -> dict[str, Any]:
     """Delegate to the shared implementation.
 
@@ -325,5 +327,10 @@ def cell_verdict(
     from src.analysis.compose import analyze_cell_evidence
 
     return analyze_cell_evidence(
-        cell_id=cell_id, ledger=ledger, server_analysis=server_analysis, families=families
+        cell_id=cell_id,
+        ledger=ledger,
+        server_analysis=server_analysis,
+        families=families,
+        echo_throttled=echo_throttled,
+        echo_dropped=echo_dropped,
     )

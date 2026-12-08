@@ -53,6 +53,8 @@ def analyze_cell_evidence(
     ledger: dict[str, Any],
     server_analysis: dict[str, Any] | None,
     families: Iterable[str] | None = None,
+    echo_throttled: int = 0,
+    echo_dropped: int = 0,
 ) -> dict[str, Any]:
     """The shared pipeline: counts -> integrity -> ladder -> composed five-field verdict."""
     families = list(families or sorted({str(s["family"]) for s in ledger.get("sends") or []}))
@@ -116,10 +118,16 @@ def analyze_cell_evidence(
         covers_missing_range=(not missing_ledger) and (not unclosed) and covers,
         heartbeat_continued=True,
     )
+    # If the server throttled or dropped its own replies, the client's missing echoes prove nothing
+    # about the downlink. Reporting `downlink-silent` here would blame the path for our own ceiling --
+    # which is exactly the false finding the shared echo bucket produced once already.
+    downlink_unobservable = echo_throttled > 0 or echo_dropped > 0
     path = PathEvidence(
         family_flowing={f: received[f] > 0 for f in families},
         uplink_observed=any(received[f] == 0 for f in families),
-        downlink_observed=any(echoes[f] == 0 for f in families),
+        downlink_observed=(
+            None if downlink_unobservable else any(echoes[f] == 0 for f in families)
+        ),
     )
 
     ladder = attribute(
@@ -131,9 +139,18 @@ def analyze_cell_evidence(
         path=path,
     )
 
+    # The downlink leg must agree with echo_health. Reporting `down: flowing` while the server
+    # throttled its own replies is the same false confidence in the other direction: the replies that
+    # arrived do not prove the ones we suppressed were unnecessary.
+    if downlink_unobservable:
+        down_leg = "unobserved"
+    elif any(echoes[f] == 0 for f in families):
+        down_leg = "unobserved"
+    else:
+        down_leg = "flowing"
     legs = Legs(
         up="silent" if any(short.values()) else "unobserved",
-        down="unobserved" if any(echoes[f] == 0 for f in families) else "flowing",
+        down=down_leg,
     )
     final = classify(
         axis_a=ladder.axis_a,
@@ -174,6 +191,16 @@ def analyze_cell_evidence(
             "late_by_buffer": detail["late_by_buffer"],
             "notes": detail["notes"],
         }
+    if downlink_unobservable:
+        payload["notes"] = list(payload.get("notes") or []) + [
+            f"the server throttled or dropped {echo_throttled + echo_dropped} of its own replies: "
+            "the downlink is unobserved, not silent"
+        ]
+    payload["echo_health"] = {
+        "throttled": echo_throttled,
+        "dropped": echo_dropped,
+        "downlink_observable": not downlink_unobservable,
+    }
     payload["timeline"] = {
         "client_silent_seconds": client_silent,
         "server_silent_seconds": server_silent,

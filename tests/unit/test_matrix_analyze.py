@@ -375,3 +375,50 @@ def test_a_closed_ledger_can_support_a_path_claim() -> None:
     payload = analyze_cell_evidence(cell_id="ok", ledger=ledger, server_analysis=server,
                                     families=["v4"])
     assert payload["axis_a"] == "path"
+
+
+def test_a_throttled_echo_makes_the_downlink_unobserved_not_silent() -> None:
+    """Our own ceiling must never be reported as downlink silence.
+
+    This is the consumer of echo_throttled: without it the counter exists and prevents nothing, and a
+    shared echo bucket would once again look like a path problem.
+    """
+    from src.analysis.compose import analyze_cell_evidence
+
+    sends = [{"family": "v4", "stream_id": 1, "seq": i + 1, "mono_ns": i * 20_000_000,
+              "wall_ns": 1_700_000_000_000_000_000 + i * 20_000_000} for i in range(100)]
+    ledger = {"sends": sends, "echoes": [], "stalls": [], "missing": False, "closed": True}
+    server = {"buckets_1s": [{"family": "v4", "direction": "up", "rx": 60, "bucket_ts": 1,
+                              "ring_dropped": 0, "rxq_dropped": 0}], "identity": {}}
+
+    throttled = analyze_cell_evidence(cell_id="t", ledger=ledger, server_analysis=server,
+                                      families=["v4"], echo_throttled=5)
+    assert throttled["down"] == "unobserved", "no echoes + throttling is not evidence of silence"
+    assert throttled["echo_health"]["downlink_observable"] is False
+    assert any("unobserved, not silent" in note for note in throttled["notes"])
+
+    clean = analyze_cell_evidence(cell_id="c", ledger=ledger, server_analysis=server,
+                                  families=["v4"])
+    assert clean["down"] == "unobserved", "no echoes at all is still unobserved"
+    assert clean["echo_health"]["downlink_observable"] is True
+
+
+def test_the_down_leg_cannot_say_flowing_when_echoes_were_suppressed() -> None:
+    """Replies that arrived do not prove the ones we suppressed were unnecessary."""
+    from src.analysis.compose import analyze_cell_evidence
+
+    sends = [{"family": "v4", "stream_id": 1, "seq": i + 1, "mono_ns": i * 20_000_000,
+              "wall_ns": 1_700_000_000_000_000_000 + i * 20_000_000} for i in range(100)]
+    echoes = [{"family": "v4", "stream_id": 1, "seq": i + 1, "rtt_ns": 1_000_000}
+              for i in range(40)]
+    ledger = {"sends": sends, "echoes": echoes, "stalls": [], "missing": False, "closed": True}
+    server = {"buckets_1s": [{"family": "v4", "direction": "up", "rx": 60, "bucket_ts": 1,
+                              "ring_dropped": 0, "rxq_dropped": 0}], "identity": {}}
+
+    throttled = analyze_cell_evidence(cell_id="t", ledger=ledger, server_analysis=server,
+                                      families=["v4"], echo_throttled=3)
+    assert throttled["down"] == "unobserved"
+
+    healthy = analyze_cell_evidence(cell_id="h", ledger=ledger, server_analysis=server,
+                                    families=["v4"])
+    assert healthy["down"] == "flowing", "with no suppression and echoes present, flowing is honest"

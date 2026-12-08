@@ -29,6 +29,20 @@ from tools.matrix.run import (
 )
 
 
+def _echo_counters(server: ServerClient) -> dict[str, int]:
+    """Echo health from /api/status. Absent counters read as 0, never as healthy."""
+    try:
+        status = server.status()
+    except Exception:
+        return {}
+    receiver = ((status.get("components") or {}).get("receive") or {}).get("receiver") or {}
+    echo = receiver.get("echo") or {}
+    return {
+        "echo_throttled": int(echo.get("echo_throttled") or 0),
+        "echo_tx_dropped": int(echo.get("echo_tx_dropped") or 0),
+    }
+
+
 def _client_for_family(
     *,
     key: bytes,
@@ -80,6 +94,11 @@ def run_udp_with_issued(
     if os.path.exists(ledger_path):
         os.replace(ledger_path, ledger_path + f".{int(time.time())}.prev")
 
+    # Echo health for THIS cell: /api/status counters are process-wide, so the delta across the cell
+    # is the only honest attribution. Without it, a throttle we imposed is indistinguishable from a
+    # downlink that stopped delivering.
+    echo_before = _echo_counters(server)
+
     key = bytes.fromhex(issued["key"])
     streams = streams_for(cell, issued)
     ledger = Ledger(ledger_path, flush_every=200)
@@ -114,14 +133,23 @@ def run_udp_with_issued(
         run.reason = f"evidence unreadable: {exc}"
         return run
 
+    echo_after = _echo_counters(server)
+    echo_delta = {
+        key: max(0, int(echo_after.get(key, 0)) - int(echo_before.get(key, 0)))
+        for key in ("echo_throttled", "echo_tx_dropped")
+    }
+
     records = analyze.load_ledger(ledger_path)
     analysis = analyze.analyse_cell(
         cell.cell_id, records, run.server_analysis, families=cell.families
     )
     analysis.echoes = analyze.echo_summary(records)
     run.analysis = analysis.as_dict()
+    run.analysis["echo_counters"] = echo_delta
     run.analysis["verdict"] = analyze.cell_verdict(
-        cell.cell_id, records, run.server_analysis, families=cell.families
+        cell.cell_id, records, run.server_analysis, families=cell.families,
+        echo_throttled=echo_delta["echo_throttled"],
+        echo_dropped=echo_delta["echo_tx_dropped"],
     )
 
     # Validity is about the measurement being sound, never about the answer being pleasing.
