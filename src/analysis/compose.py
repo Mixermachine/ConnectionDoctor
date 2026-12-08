@@ -176,9 +176,7 @@ def analyze_cell_evidence(
     ring, rxq = _drops_where_it_matters(buckets, ledger, families)
     integrity = Integrity(rxq_dropped_delta=rxq, ring_dropped=ring)
 
-    worst_stall_ms = max(
-        (float(s.get("late_ms") or 0.0) for s in ledger.get("stalls") or []), default=0.0
-    )
+    worst_stall_ms = _worst_stall_in_affected_seconds(ledger, buckets, families)
     machine = MachineEvidence(
         wall_vs_mono_divergence_ms=worst_stall_ms,
         machine_sleep_detected=worst_stall_ms > FREEZE_MS,
@@ -514,32 +512,24 @@ def _downlink_silence_ms(ledger: dict[str, Any]) -> float:
     return round(longest / 1e6, 1) if longest > threshold else 0.0
 
 
-def _drops_where_it_matters(
+def _shortfall_offsets(
     buckets: list[dict[str, Any]], ledger: dict[str, Any], families: list[str]
-) -> tuple[int, int]:
-    """Our own drops, counted only in the seconds that are short of what the client sent.
+) -> set[tuple[str, int]] | None:
+    """(family, elapsed second) pairs where the server received fewer than the client sent.
 
-    When the ledger cannot localise the shortfall (missing, unclosed, no sends), the whole-run sum is
-    returned instead: without a way to attribute a drop to a second, the conservative answer is that it
-    might explain the deficit, and the veto must stand.
+    Returns None when the shortfall cannot be localised -- no ledger, an unclosed ledger, no sends --
+    because then a drop or a freeze cannot be attributed to a second at all, and the conservative
+    whole-run answer has to stand.
     """
-    def totals(key: str) -> int:
-        return sum(int(b.get(key) or 0) for b in buckets if str(b.get("direction", "up")) == "up")
-
     sends = [
         s for s in ledger.get("sends") or []
         if s.get("wall_ns") is not None and str(s.get("family")) in families
     ]
-    if not sends or not ledger.get("closed", False) or ledger.get("missing"):
-        return totals("ring_dropped"), totals("rxq_dropped")
-
-    # Aligned by ELAPSED time, not wall clock: the client and the server are different machines, and a
-    # clock offset of a second would move every drop and every shortfall into different buckets --
-    # which is exactly how a veto ends up in the wrong second.
-    client_origin = min(int(send["wall_ns"]) for send in sends)
     up_buckets = [b for b in buckets if str(b.get("direction", "up")) == "up"]
-    if not up_buckets:
-        return 0, 0
+    if not sends or not ledger.get("closed", False) or ledger.get("missing") or not up_buckets:
+        return None
+
+    client_origin = min(int(send["wall_ns"]) for send in sends)
     server_origin = min(int(b.get("bucket_ts") or 0) for b in up_buckets) * 1_000_000_000
 
     sent_per_second: dict[tuple[str, int], int] = {}
@@ -548,14 +538,73 @@ def _drops_where_it_matters(
         key = (str(send["family"]), int(offset))
         sent_per_second[key] = sent_per_second.get(key, 0) + 1
 
-    ring = rxq = 0
+    affected: set[tuple[str, int]] = set()
     for bucket in up_buckets:
         offset = (int(bucket.get("bucket_ts") or 0) * 1_000_000_000 - server_origin) // 1_000_000_000
         key = (str(bucket.get("family")), int(offset))
         if sent_per_second.get(key, 0) > int(bucket.get("rx") or 0):
+            affected.add(key)
+    return affected
+
+
+def _drops_where_it_matters(
+    buckets: list[dict[str, Any]], ledger: dict[str, Any], families: list[str]
+) -> tuple[int, int]:
+    """Our own drops, counted only in the seconds that are short of what the client sent."""
+    def totals(key: str) -> int:
+        return sum(int(b.get(key) or 0) for b in buckets if str(b.get("direction", "up")) == "up")
+
+    affected = _shortfall_offsets(buckets, ledger, families)
+    if affected is None:
+        return totals("ring_dropped"), totals("rxq_dropped")
+    if not buckets:
+        return 0, 0
+
+    up_buckets = [b for b in buckets if str(b.get("direction", "up")) == "up"]
+    server_origin = min(int(b.get("bucket_ts") or 0) for b in up_buckets) * 1_000_000_000
+    ring = rxq = 0
+    for bucket in up_buckets:
+        offset = (int(bucket.get("bucket_ts") or 0) * 1_000_000_000 - server_origin) // 1_000_000_000
+        if (str(bucket.get("family")), int(offset)) in affected:
             ring += int(bucket.get("ring_dropped") or 0)
             rxq += int(bucket.get("rxq_dropped") or 0)
     return ring, rxq
+
+
+def _worst_stall_in_affected_seconds(
+    ledger: dict[str, Any], buckets: list[dict[str, Any]], families: list[str]
+) -> float:
+    """The longest machine stall that OVERLAPS a second which is short of what the client sent.
+
+    The maximum over the whole run let a 2.5 s freeze in second 2 explain a path blackout in second 18
+    -- the freeze had already happened, the ledger was intact afterwards, and the later silence was
+    somebody else's. A freeze is localised to its own span, in the client's monotonic clock, and only
+    counted where it could actually account for a missing second.
+    """
+    stalls = ledger.get("stalls") or []
+    if not stalls:
+        return 0.0
+    worst_all = max(float(s.get("late_ms") or 0.0) for s in stalls)
+
+    affected = _shortfall_offsets(buckets, ledger, families)
+    sends = [int(s["mono_ns"]) for s in ledger.get("sends") or [] if s.get("mono_ns") is not None]
+    if affected is None or not sends:
+        # Cannot localise: the whole-run answer is the conservative one.
+        return worst_all
+
+    client_origin = min(sends)
+    offsets = {offset for _family, offset in affected}
+    worst = 0.0
+    for stall in stalls:
+        mono = stall.get("mono_ns")
+        if mono is None:
+            return worst_all
+        end_s = (int(mono) - client_origin) / 1_000_000_000
+        start_s = end_s - float(stall.get("late_ms") or 0.0) / 1000.0
+        span = range(int(start_s // 1), int(end_s // 1) + 1)
+        if any(offset in offsets for offset in span):
+            worst = max(worst, float(stall.get("late_ms") or 0.0))
+    return worst
 
 
 def _origins(ledger: dict[str, Any], buckets: list[dict[str, Any]]) -> tuple[int, int]:

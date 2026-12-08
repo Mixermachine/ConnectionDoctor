@@ -415,3 +415,48 @@ def test_a_single_packet_at_one_hertz_is_a_real_finding() -> None:
     ledger = sends("v4", 1, 20)
     verdict = analyse(ledger, buckets("v4", 1, 20, short={9: 0}))
     assert verdict["attributed"] is True, verdict
+
+
+def test_a_freeze_before_the_fault_does_not_excuse_the_fault() -> None:
+    """A machine stall at the start of a run does not make the rest of the run unmeasurable.
+
+    `worst_stall_ms` was the maximum over the whole run, so one 2.5 s freeze in second 2 turned a real
+    path blackout in second 18 into `client-machine-sleep-or-freeze`. Same shape as the integrity veto:
+    a whole-run summary standing in for a moment.
+    """
+    ledger = sends("v4", 50, 20)
+    ledger_block = {
+        "sends": ledger,
+        "echoes": echoes("v4", 50, 20),
+        "stalls": [{"mono_ns": 2_500_000_000, "late_ms": 2500.0, "where": "send"}],
+        "missing": False,
+        "closed": True,
+    }
+    verdict = analyze_cell_evidence(
+        cell_id="early-freeze",
+        ledger=ledger_block,
+        server_analysis={"buckets_1s": buckets("v4", 50, 20, short={18: 0, 19: 0})},
+        families=["v4"],
+    )
+    assert verdict["axis_a"] == "path", (
+        f"a freeze in second 2 was allowed to explain a blackout in seconds 18-19: {verdict}"
+    )
+
+
+def test_a_freeze_that_overlaps_the_fault_still_wins() -> None:
+    """And the freeze must still be reported when it is the cause."""
+    ledger = sends("v4", 50, 20)
+    ledger_block = {
+        "sends": ledger,
+        "echoes": echoes("v4", 50, 20),
+        "stalls": [{"mono_ns": 18_500_000_000, "late_ms": 2500.0, "where": "send"}],
+        "missing": False,
+        "closed": True,
+    }
+    verdict = analyze_cell_evidence(
+        cell_id="freeze-in-window",
+        ledger=ledger_block,
+        server_analysis={"buckets_1s": buckets("v4", 50, 20, short={18: 0, 19: 0})},
+        families=["v4"],
+    )
+    assert verdict["axis_a"] == "client-machine-sleep-or-freeze", verdict

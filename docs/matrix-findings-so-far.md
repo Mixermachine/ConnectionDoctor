@@ -434,3 +434,38 @@ was introduced, and the 1 Hz row is the one that shows why counts alone cannot w
 is a whole second of silence.
 
 Re-analysis of the stored cell after the fix: `attributed: False`, "no residual deficit".
+
+## F28 — a freeze before the fault excused the fault
+
+The fourth and (so far) last instance of one shape: a whole-run summary standing in for a moment.
+
+`worst_stall_ms` was `max(late_ms)` over every machine stall in the run. A 2.5 s freeze in second 2
+therefore turned a genuine path blackout in seconds 18-19 into `client-machine-sleep-or-freeze`. The
+freeze had already happened, the ledger was intact afterwards, and the later silence belonged to
+somebody else -- but the verdict blamed the machine and stopped there.
+
+A stall is now localised to its own span, in the client's monotonic clock, and counted only where it
+overlaps a second that is short of what the client sent. Same rule as the drops in F25, and it shares
+one notion of "affected second" (`_shortfall_offsets`) so the two vetoes cannot drift apart.
+
+Where the shortfall cannot be localised -- no ledger, unclosed ledger, no sends -- the whole-run maximum
+still stands. Without attribution, the conservative answer is that the freeze might explain it.
+
+Both directions are pinned: a freeze in second 2 no longer excuses a blackout in second 18, and a freeze
+*inside* the affected window still wins.
+
+### The pattern, named
+
+F21, F22, F25 and F28 are the same defect four times: **a whole-run test answering a per-second
+question.**
+
+| field | whole-run form | what it hid |
+|---|---|---|
+| `family_flowing` | `received > 0` | a two-second blackout on one family |
+| `echoes == 0` | any reply ever arrived | a downlink that stopped mid-run |
+| `ring`/`rxq` sums | every drop in the run | a real fault 16 s after an unrelated drop |
+| `worst_stall_ms` | the longest stall anywhere | a real fault 16 s after a freeze |
+
+The lesson is specific and worth keeping: any place the analyser summarises a run before asking about a
+moment is a candidate for the same bug. The remaining such summaries are deliberate (the arrival window,
+the whole-run totals for the size of the deficit) and are now stated with the reason.
