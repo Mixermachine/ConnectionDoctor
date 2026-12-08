@@ -90,9 +90,24 @@ The gateway probe is **TCP**, not ICMP: raw ICMP needs privilege, and a probe mu
 measured. On this machine the default gateway is a link-local IPv6 address and TCP/443 answered in
 49 ms, so axis B can distinguish "this side of the gateway" from "past it" without a raw socket.
 
-### Known gap
+## Wi-Fi telemetry, and the permission it needs
 
-Wi-Fi telemetry (signal strength, retry counters) is **not** implemented. It is the one measurement
-that could separate "the access point dropped us" from "the path did", and the verdict currently says
-`Wi-Fi plus path` without being able to weigh the two. Recorded here rather than left to be
-rediscovered.
+`client/connectiondoctor_agent/wifi.py` samples the local radio: Windows via `netsh wlan show
+interfaces`, Linux via `iw` then `/proc/net/wireless`, macOS via `airport -I`. Parsers are tested
+against real output in three languages; absence is `None` with a reason, never a zero.
+
+**What this machine actually reports:**
+
+```
+wi-fi: unobserved (Windows requires Location services permission to expose WLAN details; the
+measurement still works without it, but the radio cannot be reported)
+```
+
+Windows will not reveal WLAN details unless Location services is on, and some queries require
+elevation. Both are refusals the agent reports rather than works around: demanding Location or admin
+rights to read a radio is a privacy decision that is not the tool's to make. The measurement is
+unaffected -- only the ability to weigh "the access point" against "the path" is lost, and the verdict
+says so instead of implying the radio was healthy.
+
+To enable it, the owner turns on **Settings → Privacy & security → Location**; nothing in the agent
+changes.

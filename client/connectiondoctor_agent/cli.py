@@ -150,6 +150,17 @@ def cmd_run(args: argparse.Namespace) -> int:
             agent.publish(run.final)
 
     try:
+        from client.connectiondoctor_agent.wifi import collect as collect_wifi
+
+        wifi_sample = collect_wifi()
+        run.final.counters = dict(run.final.counters or {})
+        run.final.counters["wifi"] = wifi_sample.as_dict()
+        run.final.notes = list(run.final.notes) + [wifi_sample.line()]
+        agent.publish(run.final)
+    except Exception as exc:  # telemetry must never fail a run
+        run.final.notes = list(run.final.notes) + [f"wi-fi telemetry failed: {exc}"]
+
+    try:
         from client.connectiondoctor_agent.calibrate import calibrate
 
         floor = calibrate(resolution_samples=500, roundtrip_samples=50)
