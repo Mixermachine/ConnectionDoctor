@@ -1,0 +1,11 @@
+[Unit]
+Description=ConnectionDoctor measurement agent timer
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=1800s
+Persistent=true
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target

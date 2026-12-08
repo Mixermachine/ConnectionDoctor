@@ -1,0 +1,20 @@
+[Unit]
+Description=ConnectionDoctor measurement agent
+Documentation=https://github.com/Mixermachine/ConnectionDoctor
+# The agent must not start before the network is up, or the first run measures the boot.
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Runs as the logged-in user: no root, no system-wide install.
+ExecStart=C:\Users\admin\AppData\Local\Microsoft\WindowsApps\PythonSoftwareFoundation.Python.3.13_qbz5n2kfra8p0\python.exe -m client.connectiondoctor_agent.cli run --server https://doctor.9d3.de --duration 600 --state C:\Users\admin\.connectiondoctor\state.json --verdict C:\Users\admin\.connectiondoctor\verdict.md --ledger C:\Users\admin\.connectiondoctor\send.jsonl
+WorkingDirectory=C:\Users\admin\.connectiondoctor
+# Restart the measurement after `interval_s`, not immediately: a tight loop would hammer the server.
+Restart=no
+Nice=5
+IOSchedulingClass=best-effort
+IOSchedulingPriority=4
+
+[Install]
+WantedBy=default.target

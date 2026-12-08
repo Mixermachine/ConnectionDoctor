@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>de.9d3.connectiondoctor.agent</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>C:\Users\admin\AppData\Local\Microsoft\WindowsApps\PythonSoftwareFoundation.Python.3.13_qbz5n2kfra8p0\python.exe</string>
+        <string>-m</string>
+        <string>client.connectiondoctor_agent.cli</string>
+        <string>run</string>
+        <string>--server</string>
+        <string>https://doctor.9d3.de</string>
+        <string>--duration</string>
+        <string>600</string>
+        <string>--state</string>
+        <string>C:\Users\admin\.connectiondoctor\state.json</string>
+        <string>--verdict</string>
+        <string>C:\Users\admin\.connectiondoctor\verdict.md</string>
+        <string>--ledger</string>
+        <string>C:\Users\admin\.connectiondoctor\send.jsonl</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>C:\Users\admin\.connectiondoctor</string>
+    <key>StartInterval</key>
+    <integer>1800</integer>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>ProcessType</key>
+    <string>Background</string>
+    <key>StandardOutPath</key>
+    <string>C:\Users\admin\.connectiondoctor/agent.log</string>
+    <key>StandardErrorPath</key>
+    <string>C:\Users\admin\.connectiondoctor/agent.err.log</string>
+</dict>
+</plist>
