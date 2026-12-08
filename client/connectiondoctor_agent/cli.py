@@ -99,13 +99,26 @@ def cmd_run(args: argparse.Namespace) -> int:
         demo_drop_s=args.demo_drop,
         ledger_path=args.ledger,
     )
-    agent = Agent(
-        config=config,
-        client=SessionClient(args.server, token),
-        sender_factory=engine_factory(sender_config),
-        on_tick=lambda state: None,
-    )
-    run = agent.run(modes=_modes_from(args), duration_s=args.duration)
+    from client.connectiondoctor_agent.platform import Awake, raise_priority
+
+    priority = raise_priority(enabled=not args.no_priority)
+    with Awake(enabled=args.keep_awake) as awake:
+        agent = Agent(
+            config=config,
+            client=SessionClient(args.server, token),
+            sender_factory=engine_factory(sender_config),
+            on_tick=lambda state: None,
+        )
+        run = agent.run(modes=_modes_from(args), duration_s=args.duration)
+    run.final.counters = dict(run.final.counters or {})
+    run.final.counters["keep_awake"] = awake.status.as_dict()
+    run.final.counters["priority"] = priority.as_dict()
+    run.final.notes = list(run.final.notes) + [awake.status.line()]
+    if priority.requested and not priority.granted:
+        run.final.notes = list(run.final.notes) + [
+            f"sender priority not raised ({priority.detail}): a send stall may be scheduling"
+        ]
+    agent.publish(run.final)
 
     # Post-run: compose a verdict from the evidence, using the same pipeline as the matrix. Without
     # this the agent reports that it ran, which is not the same as reporting what happened.
@@ -243,6 +256,10 @@ def build_parser() -> argparse.ArgumentParser:
     run_p.add_argument("--verdict", default="verdict.md")
     run_p.add_argument("--ledger", default="send.jsonl")
     run_p.add_argument("--state-interval", type=float, default=1.0)
+    run_p.add_argument("--keep-awake", action="store_true",
+                       help="ask the OS not to sleep for the duration of the run")
+    run_p.add_argument("--no-priority", action="store_true",
+                       help="do not raise the sender's thread priority")
     run_p.set_defaults(func=cmd_run)
 
     cal_p = sub.add_parser("calibrate", help="measure this machine's timing floor")

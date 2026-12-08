@@ -73,3 +73,26 @@ present on every response.
 - The floor was measured on this machine (`win32/AMD64`, 200 ns resolution, 26 us loopback p50).
   macOS and Linux floors are not measured here and will be recorded when the agent first runs there.
 - The `ws` and `control` modes still have no server implementation (see `matrix-findings-so-far.md`).
+
+## Platform behaviour: reported, not assumed
+
+`--keep-awake` asks the OS not to sleep and records whether it was **granted**; the sender's thread
+priority is raised best-effort and its outcome is recorded. Both matter because the failure they
+prevent is silent:
+
+- an agent that believes it is awake while the machine sleeps files its own suspend as a network fault;
+- a sender that loses the CPU looks like a `client-send-stall`.
+
+Measured on this machine: `SetThreadPriority(ABOVE_NORMAL)` **returned 0**, i.e. priority was *not*
+raised. The verdict says so rather than leaving a send stall unexplained.
+
+The gateway probe is **TCP**, not ICMP: raw ICMP needs privilege, and a probe must state what it
+measured. On this machine the default gateway is a link-local IPv6 address and TCP/443 answered in
+49 ms, so axis B can distinguish "this side of the gateway" from "past it" without a raw socket.
+
+### Known gap
+
+Wi-Fi telemetry (signal strength, retry counters) is **not** implemented. It is the one measurement
+that could separate "the access point dropped us" from "the path did", and the verdict currently says
+`Wi-Fi plus path` without being able to weigh the two. Recorded here rather than left to be
+rediscovered.

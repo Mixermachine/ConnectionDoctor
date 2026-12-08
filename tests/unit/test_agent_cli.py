@@ -61,6 +61,9 @@ def test_exit_codes_separate_refusal_from_failure(outcome, expected, tmp_path, m
         def run(self, *, modes, duration_s):
             return AgentRun(final=AgentState(state=outcome, notes=["detail"]), outcome=outcome)
 
+        def publish(self, state=None):
+            return state
+
     monkeypatch.setattr(cli, "Agent", FakeAgent)
     code = cli.main(["run", "--server", "https://x", "--duration", "1",
                      "--state", str(tmp_path / "s.json"),
