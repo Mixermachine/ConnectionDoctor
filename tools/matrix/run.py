@@ -165,6 +165,20 @@ def streams_for(cell: runner.Cell, issued: dict[str, Any]) -> list[StreamSpec]:
     return out
 
 
+def udp_target(base_url: str, issued: dict[str, Any], family: str) -> tuple[str, int]:
+    """Where to send: the host the API answered on, and the port the server itself announced.
+
+    Taking the port from the session response rather than from a constant means a port change is a
+    server-side decision, not a client-side guess that silently measures the wrong endpoint.
+    """
+    from urllib.parse import urlparse
+
+    host = urlparse(base_url).hostname or ""
+    ports = issued.get("udp") or {}
+    port = int(ports.get(family) or ports.get("v4") or 8443)
+    return host, port
+
+
 def run_udp_cell(
     cell: runner.Cell,
     server: ServerClient,

@@ -1,0 +1,152 @@
+"""The CLI's job is to refuse clearly, not to try harder.
+
+Most of what can go wrong on a night is a *decision*: a cell that should not start, a kind that has
+no implementation, a report that claims more than the results support. Those are tested here without
+a server or a network.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from tools.matrix import cli
+from tools.matrix.run import CellRun
+from tools.matrix.runner import Cell, expand_matrix
+
+
+class FakeServer:
+    def __init__(self, status=None, *, create=(201, {"session_id": 1, "key": "aa" * 32,
+                                                     "duration_s": 60, "streams": []})):
+        self._status = status or {"admission_state": "armed", "build_sha": "deadbeef",
+                                  "uptime_s": 10.0}
+        self.create = create
+        self.stopped: list[int] = []
+
+    def status(self):
+        return self._status
+
+    def create_session(self, *, modes, duration_s):
+        return self.create
+
+    def stop_session(self, session_id):
+        self.stopped.append(session_id)
+        return 200, {}
+
+    def session_analysis(self, session_id):
+        return {"buckets_1s": []}
+
+
+def test_list_prints_every_cell_including_the_unimplemented_ones(capsys) -> None:
+    assert cli.main(["--list"]) == 0
+    out = capsys.readouterr().out
+    assert "iso-audio-v4" in out
+    assert "NOT IMPLEMENTED" in out
+    assert "WebSocket" in out
+
+
+def test_a_dry_run_on_a_closed_server_blocks_and_exits_2(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(
+        cli, "ServerClient", lambda *a, **k: FakeServer({"admission_state": "closed",
+                                                         "build_sha": "x"})
+    )
+    code = cli.main(["--server", "https://example.invalid", "--token", "t", "--dry-run"])
+    out = capsys.readouterr().out
+    assert code == 2
+    assert "BLOCKED" in out
+    assert "no grant is active" in out
+
+
+def test_a_dry_run_with_a_known_commit_passes(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(cli, "ServerClient", lambda *a, **k: FakeServer())
+    code = cli.main(["--server", "https://example.invalid", "--token", "t", "--dry-run"])
+    assert code == 0
+    assert "0 blocked" in capsys.readouterr().out
+
+
+def test_an_unimplemented_cell_is_never_run() -> None:
+    cell = Cell(cell_id="unimpl-ws", kind="none", modes=("ws",),
+                unimplemented="no WebSocket endpoint")
+    run = cli.run_cell(cell, FakeServer(), "results", base_url="https://example.invalid")
+    assert run.valid is False
+    assert "not implemented" in run.reason
+
+
+def test_a_refused_session_keeps_the_server_reason(monkeypatch) -> None:
+    server = FakeServer(create=(503, {"error": "server is closed: no grant is active"}))
+    cell = next(c for c in expand_matrix(duration_s=1) if c.cell_id == "iso-audio-v4")
+    run = cli.run_cell(cell, server, "results", base_url="https://example.invalid")
+    assert run.valid is False
+    assert "session refused" in run.reason
+    assert "closed" in run.reason
+
+
+def test_a_parallel_cell_does_not_double_count_sessions(monkeypatch) -> None:
+    """The dispatcher creates the cell's session, then the lanes create theirs.
+
+    Creating a second session inside the lane path would silently double the session count and make
+    per-cell attribution wrong, so the first one must be stopped explicitly.
+    """
+    server = FakeServer()
+    cell = next(c for c in expand_matrix(duration_s=1) if c.kind == "parallel")
+    monkeypatch.setattr(cli, "run_parallel_cell",
+                        lambda *a, **k: CellRun(cell_id=cell.cell_id, valid=True))
+    cli.run_cell(cell, server, "results", base_url="https://example.invalid")
+    assert server.stopped == [1], "the dispatcher's own session must be closed before the lanes run"
+
+
+def test_tls_cells_do_not_need_a_session(monkeypatch) -> None:
+    cell = next(c for c in expand_matrix(duration_s=1) if c.kind == "tls")
+    monkeypatch.setattr(cli, "tls_handshake", lambda host, family: {"family": family, "ok": True})
+    server = FakeServer()
+    run = cli.run_cell(cell, server, "results", base_url="https://doctor.example")
+    assert run.valid is True
+    assert server.stopped == [], "a TLS probe must not create or stop a session"
+
+
+def test_https_cells_are_valid_only_when_no_probe_failed(monkeypatch) -> None:
+    cell = next(c for c in expand_matrix(duration_s=10) if c.kind == "https")
+    monkeypatch.setattr(
+        cli, "https_probe",
+        lambda url, family, count, interval_s: {"family": family, "errors": 1},
+    )
+    run = cli.run_cell(cell, FakeServer(), "results", base_url="https://doctor.example")
+    assert run.valid is False
+    assert "probe" in run.reason
+
+
+# ---------------------------------------------------------------------------------------
+# The report
+# ---------------------------------------------------------------------------------------
+
+def test_the_report_is_empty_before_anything_runs(tmp_path) -> None:
+    text = cli.render_report(str(tmp_path))
+    assert "No cells have been run yet" in text
+
+
+def test_the_report_marks_invalid_cells_and_names_the_commit(tmp_path) -> None:
+    record = CellRun(cell_id="iso-audio-v4", valid=False, reason="pod_restart: uptime reset",
+                     build_sha="deadbeefcafe")
+    (tmp_path / "iso-audio-v4.json").write_text(json.dumps(record.as_dict()))
+    text = cli.render_report(str(tmp_path))
+    assert "iso-audio-v4" in text
+    assert "| NO |" in text
+    assert "deadbee" in text
+    assert "pod_restart" in text
+
+
+def test_the_report_states_the_vantage_point_limitation(tmp_path) -> None:
+    """D13: every result is Wi-Fi plus path, and the report must say so unprompted."""
+    record = CellRun(cell_id="iso-audio-v6", valid=True, build_sha="deadbeef")
+    (tmp_path / "iso-audio-v6.json").write_text(json.dumps(record.as_dict()))
+    text = cli.render_report(str(tmp_path))
+    assert "Wi-Fi plus path" in text
+
+
+def test_report_needs_no_server(monkeypatch) -> None:
+    def explode(*a, **k):
+        raise AssertionError("the report must not contact a server")
+
+    monkeypatch.setattr(cli, "ServerClient", explode)
+    assert cli.main(["--report", "--results", "results/does-not-exist"]) == 0

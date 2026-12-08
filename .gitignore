@@ -39,3 +39,4 @@ Thumbs.db
 .git-sha256-backup/
 # Agent background-task output
 .pi/tasks/
+results/
