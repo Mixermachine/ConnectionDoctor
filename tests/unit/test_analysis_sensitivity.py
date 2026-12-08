@@ -502,3 +502,38 @@ def test_a_second_with_no_bucket_at_all_is_not_evidence_of_a_path_fault() -> Non
     assert verdict.get("axis_a") != "path", (
         f"two seconds missing from the bucket table were read as a path fault: {verdict}"
     )
+
+
+def test_a_sub_second_hiccup_in_replies_is_jitter_not_a_verdict() -> None:
+    """Measured on a real loopback meeting cell: a 100.9 ms gap in the reply stream produced
+    `axis_a: path` on a run whose counts matched exactly (2300 sent, 2070 received in window, no
+    deficit anywhere). A verdict grades stalls, which are measured in seconds; a 100 ms hole is
+    jitter, and the jitter columns already report it."""
+    ledger_sends = sends("v4", 50, 20)
+    # Every reply except one 120 ms hole in the middle.
+    hole_from = 5_000_000_000
+    hole_to = hole_from + 120_000_000
+    replies = [e for e in echoes("v4", 50, 20)
+               if not (hole_from <= e["mono_ns"] < hole_to)]
+    verdict = analyze_cell_evidence(
+        cell_id="hiccup",
+        ledger={"sends": ledger_sends, "echoes": replies, "stalls": [],
+                "missing": False, "closed": True},
+        server_analysis={"buckets_1s": buckets("v4", 50, 20)},
+        families=["v4"],
+    )
+    assert verdict["attributed"] is False, (
+        f"a 120 ms hole in the reply stream was graded as a finding: {verdict}"
+    )
+
+
+def test_a_second_or_more_without_replies_is_still_a_downlink_silence() -> None:
+    """The floor must not swallow the case it exists to catch."""
+    verdict = analyze_cell_evidence(
+        cell_id="real-silence",
+        ledger={"sends": sends("v4", 50, 20), "echoes": echoes("v4", 50, 20, stop_after=8),
+                "stalls": [], "missing": False, "closed": True},
+        server_analysis={"buckets_1s": buckets("v4", 50, 20)},
+        families=["v4"],
+    )
+    assert verdict["down"] == "silent", verdict

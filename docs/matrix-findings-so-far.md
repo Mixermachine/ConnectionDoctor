@@ -515,3 +515,32 @@ zero-rx burst still produces `path`.
 That makes `writer_dropped` the one remaining instrument counter that never reaches a verdict -- it is
 in `/api/status` and a human can see it, but the analysis cannot. Recorded as the next gap rather than
 fixed here, because the fix is the same shape as the others and needs its own test pair.
+
+## F31 — a 100 ms hiccup in replies became a path claim
+
+Run 8 of the matrix produced one attribution: `preset-meeting-dual`, `axis_a: path`, with
+
+```
+sent 2070, received 2070, not_arrived 0, timeline: 0 silent seconds
+```
+
+Nothing was deficient. The claim came from `_downlink_silence_ms`, which found a single **100.9 ms**
+gap in echo arrivals against a 100 ms floor -- by 0.9 ms.
+
+Two things were wrong with how that number was produced:
+
+* the median spacing was computed across echoes from **two different streams** (50 Hz audio and 180 Hz
+  video interleaved), so it described neither lane;
+* even measured per lane, a ~101 ms gap appears once per ten-second loopback run: it is a scheduling
+  hiccup in our own receive loop, not a stall.
+
+The verdict now requires an echo silence of at least **one second**, and that is a deliberate,
+documented choice rather than a hidden constant: the verdict grades the symptom the owner reports -- a
+call that stops -- and that is measured in seconds. A sub-second hole is jitter, and it is already
+reported in `jitter_ms`, `max_gap_ms` and the gap list.
+
+Both directions are pinned: a 120 ms hole produces no verdict, a twelve-second stop still produces
+`down: silent`.
+
+This is the fourth false positive found by re-running the matrix, and the third where a rule I had just
+written behaved reasonably in isolation and wrongly against real evidence.

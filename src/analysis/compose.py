@@ -517,7 +517,14 @@ def _downlink_silence_ms(ledger: dict[str, Any]) -> float:
     longest = max(gaps)
     typical = sorted(gaps)[len(gaps) // 2]
     threshold = max(100_000_000, 3 * typical)
-    return round(longest / 1e6, 1) if longest > threshold else 0.0
+    # A second floor, and it is a deliberate choice rather than a hidden constant: the VERDICT grades
+    # the symptom the owner reports -- a call that stops -- and that is measured in seconds. A 100 ms
+    # hole in the reply stream is jitter (it is in jitter_ms, max_gap_ms and the gap list), and on a
+    # real dual-family meeting cell a single 100.9 ms scheduling hiccup was enough to produce
+    # `axis_a: path` on a run whose sent and received counts matched exactly.
+    if longest <= max(threshold, 1_000_000_000):
+        return 0.0
+    return round(longest / 1e6, 1)
 
 
 def _shortfall_offsets(
