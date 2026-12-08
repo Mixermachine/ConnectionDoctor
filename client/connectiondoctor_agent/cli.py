@@ -136,6 +136,17 @@ def cmd_run(args: argparse.Namespace) -> int:
             ]
             agent.publish(run.final)
 
+    try:
+        from client.connectiondoctor_agent.calibrate import calibrate
+
+        floor = calibrate(resolution_samples=500, roundtrip_samples=50)
+        run.final.counters = dict(run.final.counters or {})
+        run.final.counters["timer_floor"] = floor.as_dict()
+        run.final.notes = list(run.final.notes) + [floor.summary_line()]
+        agent.publish(run.final)
+    except Exception as exc:  # calibration must never fail a run
+        run.final.notes = list(run.final.notes) + [f"timing floor not measured: {exc}"]
+
     _emit(f"state: {run.final.state}")
     if run.final.verdict:
         _emit(f"verdict: {run.final.verdict}")
@@ -147,6 +158,20 @@ def cmd_run(args: argparse.Namespace) -> int:
         return EXIT_REFUSED
     if run.outcome == "ERROR":
         return EXIT_FAILED
+    return EXIT_OK
+
+
+def cmd_calibrate(args: argparse.Namespace) -> int:
+    from client.connectiondoctor_agent.calibrate import calibrate
+
+    floor = calibrate()
+    if args.json:
+        _emit(json.dumps(floor.as_dict(), indent=2, sort_keys=True))
+        return EXIT_OK
+    _emit(floor.summary_line())
+    _emit(f"sub-millisecond resolvable: {'yes' if floor.sub_millisecond else 'NO'}")
+    for note in floor.notes:
+        _emit(f"  - {note}")
     return EXIT_OK
 
 
@@ -199,6 +224,10 @@ def build_parser() -> argparse.ArgumentParser:
     run_p.add_argument("--ledger", default="send.jsonl")
     run_p.add_argument("--state-interval", type=float, default=1.0)
     run_p.set_defaults(func=cmd_run)
+
+    cal_p = sub.add_parser("calibrate", help="measure this machine's timing floor")
+    cal_p.add_argument("--json", action="store_true")
+    cal_p.set_defaults(func=cmd_calibrate)
 
     status_p = sub.add_parser("status", help="print the last state")
     status_p.add_argument("--state", default="state.json")

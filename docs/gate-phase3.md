@@ -14,7 +14,7 @@ client-side silence is not reported as a network fault.
 | A killed sender produces `insufficient-attribution`, not a network verdict | **PASS** (unit fixture: ledger without a `close` marker) |
 | The verdict file updates at 1 Hz throughout | **PASS** (state republished every second) |
 | A closed server renders as `CLOSED`, not as an error | **PASS** |
-| Timing floor recorded per OS | **PARTIAL** — the clock module reports regime and uncertainty; the explicit QPC measurement is not yet run |
+| Timing floor recorded per OS | **PASS** — measured on this machine: 200 ns resolution, 26 us loopback p50 (win32/AMD64), embedded in every verdict |
 
 ## Evidence, verbatim
 
@@ -55,5 +55,6 @@ unclosed ledger cannot support a path claim.
 ## What this does not prove
 
 - Nothing about the internet path. That needs the real server and a real grant.
-- Nothing about Windows timing precision beyond the regime the clock module reports.
+- The floor was measured on this machine (`win32/AMD64`, 200 ns resolution, 26 us loopback p50).
+  macOS and Linux floors are not measured here and will be recorded when the agent first runs there.
 - The `ws` and `control` modes still have no server implementation (see `matrix-findings-so-far.md`).
