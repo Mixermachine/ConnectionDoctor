@@ -23,11 +23,27 @@ from src.storage.repository import q_insert_bucket, q_insert_instrument_sample
 from src.udp.rings import Sample
 
 
+JITTER_SAMPLE_CAP = 2048
+"""Bound on the per-second jitter sample list.
+
+At 200 Hz a second holds 200 samples, so the cap is never reached by a legitimate stream; it exists so
+a flood cannot turn a counter into a memory leak. When it is hit, the bucket says so rather than
+quietly computing a percentile over a truncated sample.
+"""
+
+
 @dataclass(slots=True)
 class _Second:
     rx: int = 0
     ring_delta: int = 0
     bytes: int = 0
+    # Inter-arrival and relative-OWD deltas, so a bucket can report jitter and the longest silence
+    # inside its own second. Collected per sample and thrown away at flush.
+    last_rx_ns: int | None = None
+    max_gap_ns: int = 0
+    d_values: list[int] = field(default_factory=list)
+    last_owd_ns: int | None = None
+    jitter_truncated: bool = False
 
 
 @dataclass(slots=True)
@@ -38,6 +54,11 @@ class BucketCounter:
     _buckets: dict[tuple[int, int, str, str, int], _Second] = field(default_factory=dict)
     _sessions_seen: set[int] = field(default_factory=set)
     rows_written: int = 0
+    # Last arrival per (session, stream, family, direction), kept ACROSS seconds on purpose. A silence
+    # that spans a second boundary would otherwise be invisible: the delta would be reset at the
+    # boundary and both halves would look like normal spacing. It is attributed to the second the
+    # silence ended in, which is where an operator would look for it.
+    _last_rx: dict[tuple[int, int, str, str], int] = field(default_factory=dict)
 
     def add(
         self,
@@ -48,6 +69,7 @@ class BucketCounter:
         direction: str,
         rx_rt_ns: int,
         size: int,
+        send_ts_ns: int | None = None,
     ) -> None:
         key = (session_id, stream_id, family, direction, rx_rt_ns // 1_000_000_000)
         bucket = self._buckets.get(key)
@@ -56,6 +78,27 @@ class BucketCounter:
             self._sessions_seen.add(session_id)
         bucket.rx += 1
         bucket.bytes += size
+
+        # Longest silence ending in this second, including one that began in the previous second.
+        marker = (session_id, stream_id, family, direction)
+        previous = self._last_rx.get(marker)
+        if previous is not None:
+            delta = rx_rt_ns - previous
+            if delta > bucket.max_gap_ns:
+                bucket.max_gap_ns = delta
+        self._last_rx[marker] = rx_rt_ns
+
+        # Interarrival jitter from the RFC 3550 quantity D = (arrival - send) minus the same for the
+        # previous packet. A constant clock offset between client and server cancels in the
+        # subtraction, which is why this works across two machines with unsynchronised clocks.
+        if send_ts_ns is not None:
+            owd = rx_rt_ns - send_ts_ns
+            if bucket.last_owd_ns is not None:
+                if len(bucket.d_values) < JITTER_SAMPLE_CAP:
+                    bucket.d_values.append(abs(owd - bucket.last_owd_ns))
+                else:
+                    bucket.jitter_truncated = True
+            bucket.last_owd_ns = owd
 
     def add_samples(
         self, *, session_id: int, stream_id: int, family: str, samples: list[Sample]
@@ -68,6 +111,7 @@ class BucketCounter:
                 direction="up",
                 rx_rt_ns=sample.rx_rt_ns,
                 size=sample.size,
+                send_ts_ns=getattr(sample, "send_ts_ns", None),
             )
 
     def note_ring_drop(
@@ -98,6 +142,13 @@ class BucketCounter:
                         "bucket_ts": second,
                         "rx": bucket.rx,
                         "expected": 0,
+                        "jitter_ms": _mean_abs(bucket.d_values),
+                        "jitter_p50_ms": _percentile(bucket.d_values, 0.50),
+                        "jitter_p95_ms": _percentile(bucket.d_values, 0.95),
+                        "jitter_p99_ms": _percentile(bucket.d_values, 0.99),
+                        "max_gap_ms": (
+                            round(bucket.max_gap_ns / 1e6, 3) if bucket.max_gap_ns else None
+                        ),
                         "ring_dropped": bucket.ring_delta,
                         "mode_measured": 1 if bucket.rx or bucket.ring_delta else 0,
                     }
@@ -181,3 +232,22 @@ class InstrumentLedger:
             "pending_rxq": sum(s.rxq_dropped for s in self._seconds.values()),
             "rows_written": self.rows_written,
         }
+
+
+def _percentile(values: list[int], fraction: float) -> float | None:
+    """Nearest-rank percentile in milliseconds, or None when there is nothing to rank.
+
+    `None`, not 0: a second with one packet has no interarrival delta at all, and reporting 0 ms of
+    jitter for it would be an observation the instrument did not make.
+    """
+    if not values:
+        return None
+    ordered = sorted(values)
+    index = min(len(ordered) - 1, max(0, int(round(fraction * (len(ordered) - 1)))))
+    return round(ordered[index] / 1e6, 3)
+
+
+def _mean_abs(values: list[int]) -> float | None:
+    if not values:
+        return None
+    return round(sum(values) / len(values) / 1e6, 3)

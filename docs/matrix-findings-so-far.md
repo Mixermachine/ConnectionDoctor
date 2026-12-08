@@ -129,9 +129,18 @@ The rule that follows: **a result must carry the evidence, not only the conclusi
 `buckets_1s.jitter_p50_ms` and `max_gap_ms` exist in the schema and are read by the dashboard, but no
 code in `src/` writes either column. Every real session therefore shows `unobserved` for both.
 
-That is the correct rendering of the evidence, and it is recorded rather than papered over: the honest
-fix is to compute them where the evidence exists (per-packet timings in the receiver, gap detection in
-`src/analysis/gaps.py`), not to print a zero.
+**Fixed.** The counter already received both timestamps and discarded them. It now records, per second:
+
+* `jitter_ms`, `jitter_p50_ms`, `jitter_p95_ms`, `jitter_p99_ms` from the RFC 3550 quantity
+  `D = (arrival - send)` differenced against the previous packet, so an unsynchronised client clock
+  cancels instead of appearing as enormous jitter;
+* `max_gap_ms`, the longest silence **ending** in that second. It is kept across the bucket boundary
+  on purpose: resetting the delta at the boundary made a 1 s silence invisible in every bucket.
+
+Verified on loopback: jitter 0.04–0.11 ms, `max_gap_ms` 20.8 ms at a 50 Hz cadence, and a deliberate
+1 s silence showing as 1020.8 ms in exactly one bucket. A second holding a single packet reports
+`None` for all of them -- one arrival has no interarrival delta, and 0 ms would be an observation that
+was not made.
 
 ## F14 — `gap_events` is never written, so "0 gaps" was a claim we could not make
 
