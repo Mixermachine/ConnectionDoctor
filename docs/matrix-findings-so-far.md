@@ -375,3 +375,35 @@ so it cannot be mistaken for coverage.
 
 What that means for the owner: if the call sounds bad and the tool reports flowing, read the jitter
 columns. That is the evidence. It is in `docs/runbook.md` under known limits.
+
+## F25 — one ring drop early in a run vetoed a real path fault later in it
+
+The integrity veto summed our own drops across the **whole run**. So five datagrams lost to a ring
+overflow in second 2 turned a genuine two-second path blackout in seconds 18-19 into
+`instrument-uncertain`. Sixteen seconds apart, no causal connection, and the fault disappeared.
+
+On a ten-minute run that is the worst possible failure: one instrument hiccup at minute two would hide
+every real stall after it, and the report would look cautious and reasonable while doing so.
+
+Integrity is now per second: a drop is counted only in a second that is itself short of what the client
+sent. Where the shortfall cannot be localised (no ledger, unclosed ledger, no sends) the whole-run sum
+is used, because without attribution the conservative answer is that the drop might explain it.
+
+## F26 — the arrival comparison assumed the client's clock and the server's clock agreed
+
+Found while testing F25 with a deliberate three-second offset between the two clocks. Every send fell
+outside the server's window, the comparison found nothing to compare, and the run reported **no
+residual deficit** -- a real fault would have been reported as a quiet run, purely because two machines
+disagreed about the time.
+
+The window is now expressed in elapsed seconds on each side, from each side's own first observation.
+
+That exposed a second, subtler error: buckets are server wall-clock seconds, sends are client-stamped,
+and the first send sits a fraction of a second inside the first bucket. Comparing "sends in [0, n)"
+against "buckets 0..n-1" then shows a deficit of `rate x that fraction` -- measured at 8 packets out of
+300 on a real engine run that delivered everything.
+
+The fix is to give away the **first and last second on each side**. Both edges are exactly where the two
+clocks disagree, so discarding them removes the disagreement instead of estimating it. The cost is real
+and stated: a silence at the very start or end of a run is not counted by this comparison -- which is
+why the gap list, not the window, is the authority on individual silences.

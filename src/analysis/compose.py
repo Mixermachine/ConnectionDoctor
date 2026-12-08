@@ -30,6 +30,7 @@ def _counts(
     buckets: list[dict[str, Any]],
     families: Iterable[str],
     window: tuple[int, int] | None = None,
+    origins: tuple[int, int] | None = None,
 ) -> tuple[dict[str, int], dict[str, int], dict[str, int], dict[str, bool]]:
     """Per-family counts, over the completed window when one is known.
 
@@ -49,11 +50,16 @@ def _counts(
         ]
         if window is not None:
             start_s, end_s = window
+            client_origin, server_origin = origins or (0, 0)
             sends = [
                 s for s in sends
-                if start_s <= int(s["wall_ns"]) // 1_000_000_000 < end_s
+                if start_s <= (int(s["wall_ns"]) - client_origin) // 1_000_000_000 < end_s
             ]
-            rows = [b for b in rows if start_s <= int(b["bucket_ts"]) < end_s]
+            rows = [
+                b for b in rows
+                if start_s
+                <= (int(b["bucket_ts"]) * 1_000_000_000 - server_origin) // 1_000_000_000 < end_s
+            ]
         sent[family] = len(sends)
         received[family] = sum(int(b.get("rx") or 0) for b in rows)
         echoes[family] = len(
@@ -76,11 +82,12 @@ def analyze_cell_evidence(
     """The shared pipeline: counts -> integrity -> ladder -> composed five-field verdict."""
     families = list(families or sorted({str(s["family"]) for s in ledger.get("sends") or []}))
     buckets = [b for b in (server_analysis or {}).get("buckets_1s") or []]
-    window = _completed_window(buckets, families)
+    origins = _origins(ledger, buckets)
+    window = _window_offsets(buckets, families, origins)
     # Measured here, before the quiet-path short-circuit: a downlink silence has no count deficit and
     # no uplink silence, so the short-circuit would return "no residual deficit" and never look at it.
     down_silence_ms = _downlink_silence_ms(ledger)
-    sent, received, echoes, short = _counts(ledger, buckets, families, window)
+    sent, received, echoes, short = _counts(ledger, buckets, families, window, origins)
 
     # A count deficit is not the only kind of silence. A client that stops sending for 5 s sends
     # everything it sent -- totals match exactly -- and the silence is visible only in TIME. So the
@@ -99,15 +106,17 @@ def analyze_cell_evidence(
             loss = from_counts(expected=len(sends), received=sum(received.values()))
         else:
             start_s, end_s = window
+            client_origin, server_origin = origins
             in_window = [
                 s for s in sends
-                if start_s <= int(s["wall_ns"]) // 1_000_000_000 < end_s
+                if start_s <= (int(s["wall_ns"]) - client_origin) // 1_000_000_000 < end_s
             ]
             received_window = sum(
                 int(b.get("rx") or 0)
                 for b in buckets
                 if str(b.get("direction")) == "up"
-                and start_s <= int(b["bucket_ts"]) < end_s
+                and start_s
+                <= (int(b["bucket_ts"]) * 1_000_000_000 - server_origin) // 1_000_000_000 < end_s
             )
             loss = from_counts(
                 expected=len(in_window),
@@ -131,8 +140,11 @@ def analyze_cell_evidence(
             "notes": [],
         }
 
-    ring = sum(int(b.get("ring_dropped") or 0) for b in buckets if b.get("direction", "up") == "up")
-    rxq = sum(int(b.get("rxq_dropped") or 0) for b in buckets if b.get("direction", "up") == "up")
+    # Integrity is per SECOND, not per run. Summing our drops across the whole run let one ring
+    # overflow in second 2 veto a real path fault in second 18 -- sixteen seconds and no causal
+    # connection between them. The veto still applies where it is needed: a drop in a second that is
+    # itself short of what the client sent.
+    ring, rxq = _drops_where_it_matters(buckets, ledger, families)
     integrity = Integrity(rxq_dropped_delta=rxq, ring_dropped=ring)
 
     worst_stall_ms = max(
@@ -471,3 +483,90 @@ def _downlink_silence_ms(ledger: dict[str, Any]) -> float:
     typical = sorted(gaps)[len(gaps) // 2]
     threshold = max(100_000_000, 3 * typical)
     return round(longest / 1e6, 1) if longest > threshold else 0.0
+
+
+def _drops_where_it_matters(
+    buckets: list[dict[str, Any]], ledger: dict[str, Any], families: list[str]
+) -> tuple[int, int]:
+    """Our own drops, counted only in the seconds that are short of what the client sent.
+
+    When the ledger cannot localise the shortfall (missing, unclosed, no sends), the whole-run sum is
+    returned instead: without a way to attribute a drop to a second, the conservative answer is that it
+    might explain the deficit, and the veto must stand.
+    """
+    def totals(key: str) -> int:
+        return sum(int(b.get(key) or 0) for b in buckets if str(b.get("direction", "up")) == "up")
+
+    sends = [
+        s for s in ledger.get("sends") or []
+        if s.get("wall_ns") is not None and str(s.get("family")) in families
+    ]
+    if not sends or not ledger.get("closed", False) or ledger.get("missing"):
+        return totals("ring_dropped"), totals("rxq_dropped")
+
+    # Aligned by ELAPSED time, not wall clock: the client and the server are different machines, and a
+    # clock offset of a second would move every drop and every shortfall into different buckets --
+    # which is exactly how a veto ends up in the wrong second.
+    client_origin = min(int(send["wall_ns"]) for send in sends)
+    up_buckets = [b for b in buckets if str(b.get("direction", "up")) == "up"]
+    if not up_buckets:
+        return 0, 0
+    server_origin = min(int(b.get("bucket_ts") or 0) for b in up_buckets) * 1_000_000_000
+
+    sent_per_second: dict[tuple[str, int], int] = {}
+    for send in sends:
+        offset = (int(send["wall_ns"]) - client_origin) // 1_000_000_000
+        key = (str(send["family"]), int(offset))
+        sent_per_second[key] = sent_per_second.get(key, 0) + 1
+
+    ring = rxq = 0
+    for bucket in up_buckets:
+        offset = (int(bucket.get("bucket_ts") or 0) * 1_000_000_000 - server_origin) // 1_000_000_000
+        key = (str(bucket.get("family")), int(offset))
+        if sent_per_second.get(key, 0) > int(bucket.get("rx") or 0):
+            ring += int(bucket.get("ring_dropped") or 0)
+            rxq += int(bucket.get("rxq_dropped") or 0)
+    return ring, rxq
+
+
+def _origins(ledger: dict[str, Any], buckets: list[dict[str, Any]]) -> tuple[int, int]:
+    """The first send and the first bucket, in nanoseconds.
+
+    Both sides are compared by ELAPSED time from their own first observation. The client and the server
+    are different machines with different clocks; a wall-clock comparison put sends outside the server's
+    window whenever the two drifted a second apart, and the arrival comparison then silently compared
+    windows that did not overlap.
+    """
+    sends = [int(s["wall_ns"]) for s in ledger.get("sends") or [] if s.get("wall_ns") is not None]
+    stamps = [
+        int(b["bucket_ts"]) * 1_000_000_000
+        for b in buckets
+        if b.get("bucket_ts") is not None
+    ]
+    return (min(sends) if sends else 0, min(stamps) if stamps else 0)
+
+
+def _window_offsets(
+    buckets: list[dict[str, Any]], families: list[str], origins: tuple[int, int]
+) -> tuple[int, int] | None:
+    """The comparison window, in elapsed seconds, with BOTH edges excluded on BOTH sides.
+
+    The two sides measure time differently: buckets are server wall-clock seconds, sends are stamped by
+    the client, and the first send sits a fraction of a second inside the first bucket. Comparing
+    "sends in [0, n)" against "buckets 0..n-1" then shows a deficit of rate x that fraction -- on a real
+    engine run it was 8 packets out of 300, reported as a shortfall on a link that delivered everything.
+
+    Excluding the first and last second from each side removes the disagreement instead of estimating
+    it: each side discards its own edges, and no clock offset has to be guessed. A silence at the very
+    start or end of a run is then not counted -- a real cost, and the reason the gap list, not this
+    window, is the authority on individual silences.
+    """
+    completed = _completed_window(buckets, families)
+    if completed is None:
+        return None
+    server_origin_ns = origins[1]
+    last_ns = int(completed[1]) * 1_000_000_000
+    span = int((last_ns - server_origin_ns) // 1_000_000_000)
+    if span < 4:
+        return None  # too short to give away two seconds and still say anything
+    return (1, span)

@@ -315,3 +315,74 @@ def test_a_slow_line_that_delivers_everything_produces_numbers_and_no_verdict() 
     )
     # And the numbers are still there for a human to read.
     assert any(b["jitter_p50_ms"] == 45.0 for b in server)
+
+
+def test_a_drop_early_in_the_run_does_not_veto_a_fault_later() -> None:
+    """Integrity is per second, not per run.
+
+    Our own ring dropped packets in second 2. The path swallowed packets in second 18. Those are
+    different events in different seconds, and a whole-run sum makes the first one excuse the second --
+    which would hide a real fault behind an unrelated instrument hiccup ten minutes earlier.
+    """
+    ledger = sends("v4", 50, 20)
+    server = buckets("v4", 50, 20, short={18: 0, 19: 0})
+    for row in server:
+        if row["bucket_ts"] - BASE_TS == 2:
+            row["ring_dropped"] = 5
+
+    verdict = analyse(ledger, server)
+    assert verdict["axis_a"] == "path", (
+        f"a drop in second 2 was allowed to excuse a fault in seconds 18-19: {verdict}"
+    )
+
+
+def test_a_drop_in_the_same_second_as_the_shortfall_still_vetoes() -> None:
+    """And the veto must still work where it is actually needed."""
+    ledger = sends("v4", 50, 20)
+    server = buckets("v4", 50, 20, short={8: 20})
+    for row in server:
+        if row["bucket_ts"] - BASE_TS == 8:
+            row["ring_dropped"] = 30
+
+    verdict = analyse(ledger, server)
+    assert verdict["axis_a"] != "path", (
+        f"our own drops in the affected second must stop a path claim: {verdict}"
+    )
+
+
+def test_the_integrity_veto_survives_a_client_server_clock_offset() -> None:
+    """The client and the server are different machines.
+
+    The drops and the shortfall are both in "second 8" of their own run, but the client's wall clock is
+    three seconds behind the server's. Comparing absolute seconds would put them in different buckets,
+    and the veto would land in the wrong second -- either excusing a real fault or inventing one.
+    """
+    ledger = sends("v4", 50, 20)
+    offset = 3_000_000_000
+    for record in ledger:
+        record["wall_ns"] += offset
+
+    server = buckets("v4", 50, 20, short={8: 20})
+    for row in server:
+        if row["bucket_ts"] - BASE_TS == 8:
+            row["ring_dropped"] = 30
+
+    verdict = analyse(ledger, server)
+    assert verdict["axis_a"] != "path", (
+        f"with a clock offset the veto should still land on the affected second: {verdict}"
+    )
+
+
+def test_a_clock_offset_does_not_move_an_unrelated_drop_into_the_fault_second() -> None:
+    ledger = sends("v4", 50, 20)
+    offset = 3_000_000_000
+    for record in ledger:
+        record["wall_ns"] += offset
+
+    server = buckets("v4", 50, 20, short={18: 0, 19: 0})
+    for row in server:
+        if row["bucket_ts"] - BASE_TS == 2:
+            row["ring_dropped"] = 5
+
+    verdict = analyse(ledger, server)
+    assert verdict["axis_a"] == "path", verdict
