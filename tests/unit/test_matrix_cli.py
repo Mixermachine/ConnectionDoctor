@@ -247,3 +247,32 @@ def test_spare_streams_are_not_sent_on() -> None:
         ]
     }
     assert [s.stream_id for s in streams_for(cell, issued)] == [1]
+
+
+def test_the_runbook_command_shape_is_what_the_cli_accepts(monkeypatch, capsys) -> None:
+    """The runbook is documentation; documentation that does not run is a lie.
+
+    Every flag used in docs/matrix-runbook.md is exercised here, so a renamed option breaks a test
+    rather than the operator's night.
+    """
+    monkeypatch.setattr(cli, "ServerClient", lambda *a, **k: FakeServer())
+
+    assert cli.main(["--list"]) == 0
+    assert cli.main(["--report", "--results", "results/none"]) == 0
+
+    # --dry-run shape from the runbook
+    assert cli.main(["--server", "https://x.invalid", "--token", "t", "--dry-run"]) == 0
+
+    # --cell / --duration / --results shape from the runbook. The cell runs against a fake server
+    # whose session is refused, which is the interesting path: the flags parse and the refusal is
+    # reported rather than raising.
+    monkeypatch.setattr(
+        cli, "ServerClient",
+        lambda *a, **k: FakeServer(create=(503, {"error": "closed"})),
+    )
+    code = cli.main(["--server", "https://x.invalid", "--token", "t", "--cell", "iso-audio-dual",
+                     "--duration", "600", "--results", "results/matrix"])
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "iso-audio-dual" in out
+    assert "session refused" in out
