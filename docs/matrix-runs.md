@@ -131,12 +131,15 @@ A watcher attached with `.workflow_runs[0].id` immediately after a push reported
 happened: it was watching run `48032797211`, which does not exist. The API returned the *previous*
 run's id at the moment of the query, and `gh run watch` exits non-zero on a 404.
 
-The reliable form asks for the run that belongs to the commit:
+The reliable form selects the run whose `head_sha` is this commit, which was verified in this session:
 
 ```bash
-gh run list --commit "$(git rev-parse HEAD)" --limit 1 --json databaseId --jq '.[0].databaseId'
-gh run watch <id> --exit-status
+gh run list -R <owner>/<repo> --limit 10 --json databaseId,headSha   --jq ".[] | select(.headSha == \"$(git rev-parse HEAD)\") | .databaseId"
+gh run watch <id> -R <owner>/<repo> --exit-status
 ```
+
+`gh run list --commit <sha>` looked like the obvious answer and returned **nothing** when tried; it is
+not written here as if it worked. `--jq --arg` is also not supported by this version of `gh`.
 
 Same lesson as the cancellation note above: a red X in a watcher is a claim about *something*, and it is
 worth confirming which thing before believing it. Here the code was fine, the deploy succeeded, and live
