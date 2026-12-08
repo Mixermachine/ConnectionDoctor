@@ -155,7 +155,15 @@ def test_every_asset_needed_offline_exists() -> None:
 
 
 def test_no_asset_references_an_external_host() -> None:
+    """Assets only: the fixtures directory is data, and its state legitimately names a server URL.
+
+    `iterdir()` includes directories, and reading one raises PermissionError -- which failed the whole
+    suite rather than testing anything. The fixtures' own server URL is the real server this device
+    talks to, not an external host referenced by the page.
+    """
     for path in UI_DIR.iterdir():
+        if not path.is_file():
+            continue
         text = path.read_text(encoding="utf-8")
         for line in text.splitlines():
             stripped = line.strip()

@@ -1,0 +1,41 @@
+{
+  "age_s": 2.0,
+  "counters": {
+    "elapsed_s": 600.0,
+    "families": {
+      "v4": {
+        "echoes": 29940,
+        "outstanding": 0,
+        "sent": 30000
+      },
+      "v6": {
+        "echoes": 30000,
+        "outstanding": 0,
+        "sent": 30000
+      }
+    }
+  },
+  "is_network_finding": true,
+  "label": "laptop",
+  "layers": [
+    {
+      "age_s": 600.0,
+      "detail": "600s",
+      "name": "session",
+      "state": "complete"
+    }
+  ],
+  "notes": [
+    "gap 21:47:03 UTC, 4.2 s, stream 1, family v4, uplink silent, downlink flowing",
+    "attribution: axis A path (client sent, server did not receive); axis B LAN",
+    "confidence: provisional -- reconciles when the run closes"
+  ],
+  "provisional": true,
+  "raw_state": "STALL",
+  "server": "https://doctor.9d3.de",
+  "session_id": 4242,
+  "stale": false,
+  "state": "STALL",
+  "updated_epoch": 0.0,
+  "verdict": "A:path B:LAN C:n/a up:silent down:flowing mode:udp-only scope:v4"
+}

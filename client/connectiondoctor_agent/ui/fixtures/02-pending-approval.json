@@ -1,0 +1,19 @@
+{
+  "age_s": 0.0,
+  "is_network_finding": false,
+  "label": "laptop",
+  "layers": [],
+  "notes": [
+    "request code K7QF2M (expires in 60 s)",
+    "requested: audio 50 Hz on v4+v6, soak 1 Hz, video 180 Hz -- 94.5 MB projected",
+    "'load' and 'mapping' never auto-approve; an operator must approve this one"
+  ],
+  "provisional": true,
+  "raw_state": "PENDING APPROVAL",
+  "server": "https://doctor.9d3.de",
+  "session_id": null,
+  "stale": false,
+  "state": "PENDING APPROVAL",
+  "updated_epoch": 0.0,
+  "verdict": null
+}

@@ -186,9 +186,17 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 
 def cmd_ui(args: argparse.Namespace) -> int:
-    from client.connectiondoctor_agent.ui_server import serve, url_for
+    from client.connectiondoctor_agent.ui_server import demo_server, fixtures, serve, url_for
 
-    server = serve(args.state, port=args.ui_port)
+    if args.demo is not None:
+        if args.demo:
+            server = demo_server(args.demo, port=args.ui_port)
+        else:
+            server = demo_server(port=args.ui_port)
+        _emit("demo fixtures: " + ", ".join(fixtures()))
+        _emit("rotate with /state.json?fixture=<name>")
+    else:
+        server = serve(args.state, port=args.ui_port)
     url = url_for(server)
     _emit(f"UI on {url} (loopback only; Ctrl-C to stop)")
     if args.open:
@@ -281,6 +289,15 @@ def build_parser() -> argparse.ArgumentParser:
     ui_p.add_argument("--state", default="state.json")
     ui_p.add_argument("--ui-port", type=int, default=8765)
     ui_p.add_argument("--open", action="store_true", help="open the default browser")
+    ui_p.add_argument(
+        "--demo",
+        nargs="?",
+        const="",
+        default=None,
+        metavar="FIXTURE",
+        help="render a checked-in fixture instead of a live state file, so the UI can be reviewed "
+             "with no agent, no session and no network",
+    )
     ui_p.set_defaults(func=cmd_ui)
 
     status_p = sub.add_parser("status", help="print the last state")

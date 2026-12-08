@@ -1,0 +1,41 @@
+{
+  "age_s": 1.0,
+  "counters": {
+    "downlink_silence_s": 0,
+    "elapsed_s": 43.2,
+    "families": {
+      "v4": {
+        "echoes": 2158,
+        "outstanding": 2,
+        "sent": 2160
+      },
+      "v6": {
+        "echoes": 2160,
+        "outstanding": 0,
+        "sent": 2160
+      }
+    }
+  },
+  "is_network_finding": false,
+  "label": "laptop",
+  "layers": [
+    {
+      "age_s": 43.0,
+      "detail": "600s",
+      "name": "session",
+      "state": "active"
+    }
+  ],
+  "notes": [
+    "instrument: clock offset within 40 ms; ledger coverage 100% of seconds",
+    "video: not measured (this session requested audio and soak only)"
+  ],
+  "provisional": true,
+  "raw_state": "OK",
+  "server": "https://doctor.9d3.de",
+  "session_id": 4242,
+  "stale": false,
+  "state": "OK",
+  "updated_epoch": 0.0,
+  "verdict": "A:client-send-stall B:n/a C:n/a up:unobserved down:flowing mode:n/a scope:n/a"
+}

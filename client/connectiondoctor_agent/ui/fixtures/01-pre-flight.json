@@ -1,0 +1,20 @@
+{
+  "age_s": 0.0,
+  "is_network_finding": false,
+  "label": "laptop",
+  "layers": [],
+  "notes": [
+    "server: not armed (admission state 'closed') -- arm a grant before measuring",
+    "token: device token present for label 'laptop'",
+    "TLS: verified, expires in 62 days",
+    "clock offset: within 40 ms of the server"
+  ],
+  "provisional": true,
+  "raw_state": "STARTING",
+  "server": "https://doctor.9d3.de",
+  "session_id": null,
+  "stale": false,
+  "state": "STARTING",
+  "updated_epoch": 0.0,
+  "verdict": null
+}

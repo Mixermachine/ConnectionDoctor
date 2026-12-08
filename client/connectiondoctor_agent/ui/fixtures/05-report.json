@@ -1,0 +1,44 @@
+{
+  "age_s": 12.0,
+  "counters": {
+    "duplicates": 0,
+    "elapsed_s": 600.0,
+    "families": {
+      "v4": {
+        "echoes": 29940,
+        "outstanding": 0,
+        "sent": 30000
+      },
+      "v6": {
+        "echoes": 30000,
+        "outstanding": 0,
+        "sent": 30000
+      }
+    },
+    "late": 41,
+    "reordered": 3
+  },
+  "is_network_finding": true,
+  "label": "laptop",
+  "layers": [
+    {
+      "age_s": 600.0,
+      "detail": "600s",
+      "name": "session",
+      "state": "complete"
+    }
+  ],
+  "notes": [
+    "reconciled: ledger closed, 1 gap, attribution unchanged",
+    "not measured: video (not requested), Wi-Fi radio (Location services off)",
+    "export: stall-timeline.md and CSV available from the server console"
+  ],
+  "provisional": false,
+  "raw_state": "STOPPED",
+  "server": "https://doctor.9d3.de",
+  "session_id": 4242,
+  "stale": false,
+  "state": "STOPPED",
+  "updated_epoch": 0.0,
+  "verdict": "A:path B:LAN C:n/a up:silent down:flowing mode:udp-only scope:v4"
+}
