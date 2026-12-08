@@ -78,7 +78,11 @@ class EchoSender:
         self._sockets: dict[str, socket.socket] = {}
         # Burst = one second's worth. A fixed floor of 50 would have let a 10 Hz ceiling emit 50
         # replies back to back, i.e. a ceiling that permits 5x its own rate is not a ceiling.
-        self._bucket = TokenBucket(rate=self.max_hz, burst=max(self.max_hz, 1.0))
+        # ONE BUCKET PER FAMILY. The setting documents "per family", and a single shared bucket meant
+        # two families at 180 Hz (360 replies/s) were cut to 200/s combined: v4 received ~60% of its
+        # echoes and the analyser would have reported downlink silence that was entirely our own
+        # throttle. A ceiling must apply to the thing it is described as applying to.
+        self._buckets: dict[str, TokenBucket] = {}
         self._arrival = 0
         self.closed = False
         self.stats = {
@@ -86,6 +90,7 @@ class EchoSender:
             "echo_tx": 0,
             "echo_tx_dropped": 0,
             "echo_suppressed": 0,
+            "echo_throttled": 0,
             "echo_oversize": 0,
             "echo_errors": 0,
         }
@@ -161,9 +166,17 @@ class EchoSender:
         limit = self.drain_budget if budget is None else budget
         sent = 0
         while sent < limit and self._queue:
-            if not self._bucket.allow():
+            family = self._queue[0].family
+            bucket = self._buckets.get(family)
+            if bucket is None:
+                bucket = TokenBucket(rate=self.max_hz, burst=max(self.max_hz, 1.0))
+                self._buckets[family] = bucket
+            if not bucket.allow():
                 # Rate-limited, not lost: the remainder stays queued, and the queue bound above is
-                # what turns sustained overload into a *counted* drop.
+                # what turns sustained overload into a *counted* drop. Counted here too, because a
+                # silent throttle is indistinguishable from downlink loss at the client.
+                self.stats["echo_throttled"] += 1
+                self.state.incr("echo_throttled")
                 break
             job = self._queue.popleft()
             sock = self._sockets.get(job.family)

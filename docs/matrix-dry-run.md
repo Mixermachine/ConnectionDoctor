@@ -41,6 +41,22 @@ ones.
 ## What the loopback cells showed about the analyser
 
 Every clean cell produced `no residual deficit: there was no silence to attribute` — the refusal, not
-an invented verdict. The `iso-video-dual` cell echoed 1299 of 2160 packets back on v4 while receiving
-all 2160: **the downlink is now measured**, and on loopback it is not perfect under load, which is
-exactly the kind of thing the echo path exists to expose.
+an invented verdict.
+
+The `iso-video-dual` cell initially echoed 1299 of 2160 packets on v4 while receiving all 2160, which
+looked like downlink impairment under video load. **It was ours.** `echo_max_hz` is documented as a
+per-family ceiling but was implemented as one shared token bucket, so two families at 180 Hz (360
+replies/s) were cut to 200/s combined and v4 received ~60% of its echoes. A throttle we impose would
+have been reported as downlink silence.
+
+Fixed (one bucket per family, plus an `echo_throttled` counter so a throttle can never again be
+silent). The same cell after the fix:
+
+```
+v4 return_ratio 1.0 | echoes 2160 of 2160
+v6 return_ratio 1.0 | echoes 2160 of 2160
+server: echo_tx 4320, echo_throttled 0, echo_tx_dropped 0, echo_suppressed 0
+```
+
+This is the second time a measurement has been corrupted by a ceiling described as something it was
+not; both were found only because a cell was run rather than reasoned about.

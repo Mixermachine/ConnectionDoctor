@@ -332,3 +332,45 @@ def test_the_status_report_carries_the_echo_counters(state) -> None:
     assert report["families"] == ["v4"]
     assert report["echo_tx"] == 0
     assert report["closed"] is False
+
+
+def test_the_echo_ceiling_applies_per_family_not_across_both() -> None:
+    """A shared bucket cut dual-family video to ~60% of its echoes.
+
+    The setting documents "per family"; two families at 180 Hz is 360 replies/s, and a single 200/s
+    bucket throttled v4 to 60% -- which the analyser would have reported as downlink silence that was
+    entirely our own throttle.
+    """
+    v4, v6 = FakeSock(), FakeSock()
+    echo = EchoSender(state=InstrumentState(), max_hz=200.0, queue_max=10000)
+    echo.attach("v4", v4)
+    echo.attach("v6", v6)
+    for i in range(300):
+        echo.offer(family="v4", addr=("192.0.2.5", 1), pkt=make_packet(seq=i), key=KEY, rx_rt_ns=1)
+        echo.offer(family="v6", addr=("2001:db8::1", 1, 0, 0), pkt=make_packet(seq=i), key=KEY,
+                   rx_rt_ns=1)
+
+    sent = echo.drain(budget=10000)
+    # Bounds, not exact counts: a token bucket refills while the loop runs, so the precise number is
+    # timing-dependent. What matters is that each family got roughly its own ceiling and neither was
+    # starved by the other -- with a shared bucket v4 would have received ~120.
+    assert 190 <= len(v4.sent) <= 210, f"v4 got {len(v4.sent)}"
+    assert 190 <= len(v6.sent) <= 210, f"v6 got {len(v6.sent)}"
+    assert sent == len(v4.sent) + len(v6.sent)
+
+
+def test_a_throttled_echo_is_counted_not_silent() -> None:
+    """A silent throttle is indistinguishable from downlink loss at the client."""
+    echo = EchoSender(state=InstrumentState(), max_hz=5.0, queue_max=100)
+    echo.attach("v4", FakeSock())
+    for i in range(20):
+        echo.offer(family="v4", addr=("192.0.2.5", 1), pkt=make_packet(seq=i), key=KEY, rx_rt_ns=1)
+    echo.drain(budget=100)
+    assert echo.stats["echo_throttled"] == 1, "the drain stopped because of the ceiling, and says so"
+    assert echo.stats["echo_tx"] == 5
+
+
+def test_the_status_report_exposes_echo_throttled(state) -> None:
+    echo = EchoSender(state=state)
+    echo.attach("v4", FakeSock())
+    assert "echo_throttled" in echo.report()
