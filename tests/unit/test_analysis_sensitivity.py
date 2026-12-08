@@ -486,3 +486,19 @@ def test_a_quiet_run_says_nothing_about_where_or_how() -> None:
     assert verdict["axis_a"] != "path"
     assert verdict["axis_b"] == "n/a"
     assert verdict["axis_c"] == "n/a"
+
+
+def test_a_second_with_no_bucket_at_all_is_not_evidence_of_a_path_fault() -> None:
+    """Our writer can drop rows when its queue is full; the DB then has a hole in the bucket table.
+
+    That hole is missing evidence, not missing packets. Summing only the buckets that exist makes the
+    deficit look like the path swallowed them, which would blame the network for our own queue.
+
+    This is the same class as everything else today: an answer that never arrived.
+    """
+    ledger = sends("v4", 50, 20)
+    present = [b for b in buckets("v4", 50, 20) if b["bucket_ts"] - BASE_TS not in (8, 9)]
+    verdict = analyse(ledger, present)
+    assert verdict.get("axis_a") != "path", (
+        f"two seconds missing from the bucket table were read as a path fault: {verdict}"
+    )

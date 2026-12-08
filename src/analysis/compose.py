@@ -393,10 +393,18 @@ def _timeline_holes(
         span = range(1, max(sends) if sends else 0)  # interior seconds only
         for second in span:
             sent_here = sends.get(second, 0)
-            got_here = received.get(second, 0)
-            if sent_here == 0 and got_here == 0:
+            if sent_here == 0:
+                # We were not sending. That silence is ours whether or not the server has a row for
+                # it -- nothing was sent, so nothing can have been lost.
                 client_silent += 1
-            elif sent_here > 0 and got_here == 0:
+                continue
+            # We sent, and there is no bucket at all: UNOBSERVED, not silent. Our writer drops rows
+            # when its queue fills, so a hole in the bucket table is missing evidence. Reading it as
+            # "the server received nothing" blamed the path for our own storage -- with
+            # `is_network_claim: True` on a run whose sent and received counts matched exactly.
+            if second not in received:
+                continue
+            if received[second] == 0:
                 server_silent += 1
     return client_silent, server_silent
 

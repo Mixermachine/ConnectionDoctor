@@ -491,3 +491,27 @@ Two things were wrong and are now correct:
 * a test now pins the fifth field to `n/a`/`not-observed`, so the day someone wires `ws` through it
   fails and forces them to feed the evidence, rather than leaving a verdict string that looks available
   and never appears.
+
+## F30 — a hole in our own bucket table was reported as a path fault
+
+`writer.submit` returns False when its queue is full, counts the row in `writer_dropped`, and moves on —
+by design, the receive path must never block. The consequence is a hole in `buckets_1s`.
+
+The analyser then read that hole as "the server received nothing in that second" and produced
+`axis_a: path` with `is_network_claim: True` -- on a run whose `sent` and `received` were **300 and
+300**. The counts agreed, and the verdict still blamed the path, because of two seconds of missing
+evidence.
+
+The distinction is the one this whole project is built on, inverted: a second with **no bucket at all**
+is `unobserved`, not silent. The timeline now says so, and reads:
+
+* client sent nothing -> our silence, counted as `client_silent` whether or not a row exists;
+* client sent something, no bucket exists -> **unobserved**, skipped;
+* client sent something, bucket says zero -> `server_silent`, the real finding.
+
+Verified both ways after the fix: two missing buckets produce "no residual deficit", and a two-second
+zero-rx burst still produces `path`.
+
+That makes `writer_dropped` the one remaining instrument counter that never reaches a verdict -- it is
+in `/api/status` and a human can see it, but the analysis cannot. Recorded as the next gap rather than
+fixed here, because the fix is the same shape as the others and needs its own test pair.
