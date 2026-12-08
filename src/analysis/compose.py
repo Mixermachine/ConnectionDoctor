@@ -92,9 +92,15 @@ def analyze_cell_evidence(
         else None
     )
 
+    # Does the ledger actually cover the missing range? That is NOT the same as "the ledger exists".
+    # A client that stopped sending for 3 s has a perfectly valid ledger with a hole in it, and
+    # calling that `path` would blame the network for our own silence -- the exact error the gate is
+    # built to catch. The hole is detectable: sends are paced, so a gap in send timestamps means the
+    # client was not sending.
+    covers, hole_ms = _ledger_coverage(ledger)
     ledger_evidence = LedgerEvidence(
         status="missing" if missing_ledger else "complete",
-        covers_missing_range=not missing_ledger,
+        covers_missing_range=(not missing_ledger) and covers,
         heartbeat_continued=True,
     )
     path = PathEvidence(
@@ -155,10 +161,35 @@ def analyze_cell_evidence(
             "late_by_buffer": detail["late_by_buffer"],
             "notes": detail["notes"],
         }
+    if hole_ms:
+        payload["notes"] = list(payload.get("notes") or []) + [
+            f"the send ledger has a {hole_ms:.0f} ms hole: the client was not sending for part of "
+            "the window, so that silence is ours"
+        ]
     payload["notes"] = list(payload.get("notes") or []) + [
         "this attributes the run's total deficit, not each silence inside it"
     ]
     return payload
+
+
+def _ledger_coverage(ledger: dict[str, Any], *, hole_threshold_ms: float = 250.0) -> tuple[bool, float]:
+    """Whether the ledger shows continuous sending, and the largest hole in it.
+
+    Uses `mono_ns` (present on every send record) rather than wall time, so a clock step cannot
+    manufacture or hide a hole.
+    """
+    stamps: list[int] = []
+    for record in ledger.get("sends") or []:
+        mono = record.get("mono_ns")
+        if mono is None:
+            continue
+        stamps.append(int(mono))
+    if len(stamps) < 2:
+        return True, 0.0
+    stamps.sort()
+    hole_ns = max(b - a for a, b in zip(stamps, stamps[1:]))
+    hole_ms = hole_ns / 1e6
+    return hole_ms <= hole_threshold_ms, hole_ms
 
 
 def _received_seqs(buckets: list[dict[str, Any]], families: list[str]) -> list[int]:

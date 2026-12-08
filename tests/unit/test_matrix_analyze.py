@@ -303,3 +303,45 @@ def test_the_verdict_never_says_loss() -> None:
                              + [dict(b, rx=0) for b in buckets("v6", 1, 50)], "identity": {}}
     verdict = cell_verdict("both", ledger, server, families=["v4", "v6"])
     assert "loss" not in json.dumps(verdict).lower()
+
+
+def test_a_ledger_hole_is_our_silence_not_the_paths() -> None:
+    """The gate's core distinction: the client stopped sending, so the path is not to blame."""
+    from src.analysis.compose import analyze_cell_evidence
+
+    # 50 sends, then a 3 s hole, then 50 more -- all recorded, so the ledger is "complete".
+    sends = []
+    for i in range(50):
+        sends.append({"family": "v4", "stream_id": 1, "seq": i + 1, "mono_ns": i * 20_000_000,
+                      "wall_ns": 1_700_000_000_000_000_000 + i * 20_000_000})
+    for i in range(50):
+        sends.append({"family": "v4", "stream_id": 1, "seq": 51 + i,
+                      "mono_ns": 3_000_000_000 + i * 20_000_000,
+                      "wall_ns": 1_700_000_003_000_000_000 + i * 20_000_000})
+    ledger = {"sends": sends, "echoes": [], "stalls": [], "missing": False}
+    # The server saw fewer than were sent, and the ledger shows why: the client stopped sending.
+    server = {"buckets_1s": [{"family": "v4", "direction": "up", "rx": 60, "bucket_ts": 1,
+                              "ring_dropped": 0, "rxq_dropped": 0}], "identity": {}}
+
+    payload = analyze_cell_evidence(cell_id="hole", ledger=ledger,
+                                    server_analysis=server, families=["v4"])
+    assert payload["attributed"] is True
+    assert payload["axis_a"] == "client-send-stall", (
+        "a ledger with a hole means the client was not sending; blaming the path is the misdiagnosis "
+        "this gate exists to prevent"
+    )
+    assert any("hole" in note for note in payload["notes"])
+
+
+def test_a_continuous_ledger_with_a_short_server_is_the_path() -> None:
+    from src.analysis.compose import analyze_cell_evidence
+
+    sends = [{"family": "v4", "stream_id": 1, "seq": i + 1, "mono_ns": i * 20_000_000,
+              "wall_ns": 1_700_000_000_000_000_000 + i * 20_000_000} for i in range(100)]
+    ledger = {"sends": sends, "echoes": [], "stalls": [], "missing": False}
+    server = {"buckets_1s": [{"family": "v4", "direction": "up", "rx": 60, "bucket_ts": 1,
+                              "ring_dropped": 0, "rxq_dropped": 0}], "identity": {}}
+
+    payload = analyze_cell_evidence(cell_id="path", ledger=ledger,
+                                    server_analysis=server, families=["v4"])
+    assert payload["axis_a"] == "path"
