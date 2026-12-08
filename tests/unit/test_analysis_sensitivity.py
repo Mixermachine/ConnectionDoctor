@@ -283,3 +283,35 @@ def test_a_clean_run_reports_nothing_at_all_rather_than_a_verdict_of_zeros() -> 
     assert verdict["attributed"] is False
     assert "up" not in verdict and "down" not in verdict
     assert "no residual deficit" in verdict["reason"]
+
+
+def test_a_gradual_ramp_down_is_detected_not_only_a_cliff() -> None:
+    """A stall that degrades over six seconds is the same fault as one that stops dead.
+
+    An analyser that only recognises a cliff would miss the run-up to every real stall.
+    """
+    ledger = sends("v4", 50, 20)
+    short = {14: 40, 15: 30, 16: 20, 17: 10, 18: 0, 19: 0}
+    verdict = analyse(ledger, buckets("v4", 50, 20, short=short))
+    assert verdict["attributed"] is True, verdict
+    assert verdict["axis_a"] == "path", verdict
+
+
+def test_a_slow_line_that_delivers_everything_produces_numbers_and_no_verdict() -> None:
+    """Delay is measured, not judged.
+
+    Phase 2 classifies silences. A line that delivers every packet with large interarrival variation
+    is a *reported measurement*, not a verdict, and inventing a jitter threshold here would be exactly
+    the kind of number this project refuses. The buckets carry the jitter; the verdict says nothing.
+    That is a limitation, and it is pinned so nobody assumes it is covered.
+    """
+    ledger = sends("v4", 50, 20)
+    server = buckets("v4", 50, 20, jitter_p50_ms=45.0, jitter_p95_ms=120.0, max_gap_ms=90.0)
+
+    verdict = analyse(ledger, server)
+    assert verdict["attributed"] is False, (
+        "a jitter-only impairment must not be graded as a stall -- the analyser has no threshold for "
+        f"it, and inventing one would produce findings nobody can defend: {verdict}"
+    )
+    # And the numbers are still there for a human to read.
+    assert any(b["jitter_p50_ms"] == 45.0 for b in server)

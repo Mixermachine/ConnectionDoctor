@@ -86,6 +86,11 @@ a different NAT mapping, or a problem that only occurs when you are not measurin
 * **`load` and `mapping` never auto-approve.** They need an explicit admin approval, every time.
 * **Windows Wi-Fi telemetry needs Location services.** Without it the radio cannot be reported, and
   the client says `unobserved` rather than guessing.
+* **Delay is measured, not judged.** A line that delivers every packet with heavy jitter is reported
+  as numbers (jitter p50/p95, max gap) and produces **no verdict**. Phase 2 classifies silences; there
+  is no defensible jitter threshold, and inventing one would produce findings nobody can argue with an
+  ISP. If the call sounds bad but the tool reports flowing, read the jitter columns — that is the
+  evidence, and the verdict is correctly silent.
 * **A deploy destroys a grant.** See the warning above.
 
 ## When the tool says nothing

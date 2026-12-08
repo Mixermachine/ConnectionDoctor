@@ -359,3 +359,19 @@ reader learns to skip the leg fields because they never say anything positive. T
 
 The quiet path still reports nothing at all -- a short-circuit with no legs -- which is stronger than
 legs saying `unobserved`.
+
+## F24 — a slow line produces numbers and no verdict, and that is correct
+
+Recorded as a *limitation*, not a bug, after testing the two remaining shapes.
+
+A **gradual ramp** (50 → 40 → 30 → 20 → 10 → 0 per second) is detected exactly like a cliff: the ledger
+says the client sent, the server says it did not receive, and the verdict is `path`. Good.
+
+A line that delivers **every packet** with heavy interarrival variation produces no verdict at all —
+only the reported numbers (`jitter_p50_ms`, `jitter_p95_ms`, `max_gap_ms`). Phase 2 classifies
+silences; there is no defensible jitter threshold, and inventing one would produce findings nobody can
+argue with an ISP. The verdict being silent there is the honest answer, and it is now pinned by a test
+so it cannot be mistaken for coverage.
+
+What that means for the owner: if the call sounds bad and the tool reports flowing, read the jitter
+columns. That is the evidence. It is in `docs/runbook.md` under known limits.

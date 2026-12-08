@@ -15,7 +15,8 @@ loopback row is never quoted as network evidence.
 | 2 | 2026-12-08 | loopback `127.0.0.1` | 31 | 28 | replay 21/21 agree, nothing attributed |
 | 3 | 2026-12-08 | loopback `127.0.0.1` | 31 | 28 | regression after the echo/gap/jitter/state changes: replay 21/21 agree, nothing attributed, 352 buckets carrying jitter and 388 carrying `max_gap_ms` |
 | 4 | 2026-12-08 | loopback `127.0.0.1` | 31 | 28 | after the per-family impairment rule (F21): nothing attributed, family differential never fired on a link where both families flow |
-| 5 | 2026-12-08 | **real line** | **0** | — | **not run: needs an armed grant** |
+| 5 | 2026-12-08 | loopback `127.0.0.1` | 31 | 28 | after the downlink-silence and up-leg fixes (F22/F23): nothing attributed; 10 cells carry jitter |
+| 6 | 2026-12-08 | **real line** | **0** | — | **not run: needs an armed grant** |
 
 Run 3 re-ran every cell after the per-family echo bucket, the gap recorder, the jitter columns and the
 session-state persistence landed. Same result as run 2, which is what a regression check is for: 28
