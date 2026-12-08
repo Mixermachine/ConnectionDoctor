@@ -145,5 +145,12 @@ the screen that is supposed to prevent it. Now:
 * no gap rows at all → `count: null` with `"absence of gaps is not observed"`;
 * any gap row → the recorder is proven active, so a per-mode `0` is a real answer.
 
-Wiring gap detection into the ingest path is outstanding work, and it is now named rather than
-assumed to exist.
+**Fixed.** `Ingest` now keeps one `SequenceTracker` per (session, stream, family), fed on each
+accepted packet (arithmetic only, no I/O), and `_persist_gaps` writes the rows at session stop, before
+the plan is forgotten. Verified against a real server: a 1 s wall-clock silence produced exactly one
+gap row and the dashboard reported `audio: 1, video: 0`.
+
+One thing that test taught, and it is the design working as intended: skipping *sends* without pausing
+produced **no gap at all**. There was a hole in the sequence numbering but no silence in time, and a gap
+is an observed silence, not a missing sequence number -- a client that stops sending has not created
+evidence about the path.

@@ -224,8 +224,35 @@ class Server:
 
     def _on_session_stop(self, session_id: int) -> None:
         if self.ingest is not None:
+            # Gaps are collected BEFORE forget_session, because forgetting drops the plan the gap
+            # rows need (mode name, nominal spacing). Writing them here is off the receive path: the
+            # tracker only did arithmetic while packets arrived.
+            self._persist_gaps(session_id)
             self.ingest.forget_session(session_id)
         self.pins.forget_session(session_id)
+
+    def _persist_gaps(self, session_id: int) -> None:
+        """Write the session's detected gaps once, at stop.
+
+        Before this existed `gap_events` was never written, so every session's gap list was empty and
+        any screen showing `0 gaps` was asserting something no code had measured.
+        """
+        if self.ingest is None or self.writer is None:
+            return
+        try:
+            rows = self.ingest.take_gaps(session_id)
+        except Exception:  # never let evidence collection break session teardown
+            log.exception("gap collection failed for session %016x", session_id)
+            return
+        from src.storage.repository import q_insert_gap
+
+        for row in rows:
+            try:
+                self.writer.submit(*q_insert_gap(row=row))
+            except Exception:
+                log.exception("could not queue a gap row for session %016x", session_id)
+        if rows:
+            log.info("recorded %d gap(s) for session %016x", len(rows), session_id)
 
     def _on_kill(self) -> None:
         # The service already invoked on_stop for every session; this only fixes the visible state.

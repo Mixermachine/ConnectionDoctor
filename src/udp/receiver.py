@@ -22,6 +22,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from src.analysis.gaps import SequenceTracker
 from src.udp.protocol import (
     ProtocolError,
     ReplayVerdict,
@@ -77,6 +78,10 @@ class _SessionIngest:
     # The issued shape: every (stream_id, family) this session may use.
     stream_ids: set[int] = field(default_factory=set)
     allowed: set[tuple[int, str]] = field(default_factory=set)
+    # Nominal packet spacing and mode name per stream, so gap detection and its threshold come from
+    # the plan the server issued rather than from a guess in the hot path.
+    spacing_ns: dict[int, int] = field(default_factory=dict)
+    mode_names: dict[int, str] = field(default_factory=dict)
 
 
 class Ingest:
@@ -97,6 +102,7 @@ class Ingest:
     ) -> None:
         self.service = service
         self.rings = rings
+        self._gap_trackers: dict[tuple[int, int, str], SequenceTracker] = {}
         self.pins = pins
         self.counters = counters
         self.state = state
@@ -128,7 +134,69 @@ class Ingest:
                 for plan in session.streams
                 for family in plan.families
             }
+            # Nominal spacing per stream, from the plan the server issued. The gap threshold is
+            # derived from it (`max(100 ms, 3 x spacing)`), so a 1 Hz soak stream and a 180 Hz video
+            # stream are not judged by the same millisecond count.
+            entry.spacing_ns = {
+                plan.stream_id: int(1e9 / max(float(plan.rate_hz or 1.0), 0.001))
+                for plan in session.streams
+            }
+            entry.mode_names = {plan.stream_id: str(plan.name) for plan in session.streams}
             self._sessions[session.session_id] = entry
+
+    # -- gap detection ---------------------------------------------------------
+    def _track_gap(
+        self, session_id: int, stream_id: int, family: str, seq: int, rx_rt_ns: int
+    ) -> None:
+        """Feed one arrival to its lane's tracker.
+
+        Cheap by construction: arithmetic and a short list, no I/O, so the receive path is not
+        slowed. The tracker's gaps are written at stop, off the hot path.
+
+        Before this existed, `gap_events` was never written at all: the analyser could detect gaps in
+        a fixture, and no real session ever produced one. A dashboard that says "0 gaps" about a table
+        nobody fills is a claim the instrument had no right to make.
+        """
+        key = (session_id, stream_id, family)
+        tracker = self._gap_trackers.get(key)
+        if tracker is None:
+            entry = self._sessions.get(session_id)
+            spacing = (entry.spacing_ns.get(stream_id) if entry else None) or 1_000_000_000
+            tracker = SequenceTracker(nominal_spacing_ns=int(spacing))
+            self._gap_trackers[key] = tracker
+        tracker.add(seq=seq, rx_rt_ns=rx_rt_ns)
+
+    def take_gaps(self, session_id: int) -> list[dict[str, Any]]:
+        """Remove and return this session's detected gaps, ready for `q_insert_gap`.
+
+        Called when a session stops, so the rows are written once and the memory is released. Gaps
+        are only what the tracker observed; nothing here is inferred from a missing count.
+        """
+        rows: list[dict[str, Any]] = []
+        entry = self._sessions.get(session_id)
+        for key in [k for k in self._gap_trackers if k[0] == session_id]:
+            tracker = self._gap_trackers.pop(key)
+            _, stream_id, family = key
+            for gap in tracker.gaps:
+                rows.append(
+                    {
+                        "session_id": session_id,
+                        "stream_id": int(stream_id),
+                        "direction": "up",
+                        "family": str(family),
+                        "mode_name": (
+                            entry.mode_names.get(stream_id) if entry else None
+                        ) or "unknown",
+                        "start_ts": round(float(gap.start_ns) / 1e9, 6),
+                        "end_ts": round(float(gap.end_ns) / 1e9, 6),
+                        "duration_ms": gap.duration_ms,
+                        "axis_a": "unattributed",
+                        "confidence": "provisional",
+                        "closed_by_late_packet": 1 if gap.closed_by_late_packet else 0,
+                        "evidence": None,
+                    }
+                )
+        return rows
 
     def untrack(self, session_id: int) -> None:
         self._sessions.pop(session_id, None)
@@ -284,6 +352,8 @@ class Ingest:
                 msg_type=int(pkt.msg_type),
             ),
         )
+        if appended:
+            self._track_gap(pkt.session_id, pkt.stream_id, family, pkt.seq, rx_rt_ns)
         if not appended:
             self.state.incr("ring_dropped")
             self.counters.note_ring_drop(
