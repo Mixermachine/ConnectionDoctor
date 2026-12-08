@@ -130,6 +130,7 @@ jobs:
             --create-namespace \
             --set image.repository="$IMAGE_LOWER" \
             --set image.tag="sha-$SHORT_SHA" \
+            --set buildSha="${{ github.sha }}" \
             --values ./helm/values.yaml
 
       - name: Rollout must actually succeed

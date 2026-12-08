@@ -106,6 +106,7 @@ class Server:
         )
 
         STATE.extra["version"] = settings.version
+        STATE.extra["build_sha"] = settings.build_sha
         STATE.extra["data_dir"] = str(settings.data_dir)
         STATE.register_depth("writer_queue", lambda: float(self.writer.depth if self.writer else 0))
         STATE.register_depth("rings", lambda: float(self.rings.depth()))

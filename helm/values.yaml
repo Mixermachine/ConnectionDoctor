@@ -5,6 +5,10 @@
 # `letsencrypt-prod`). Every difference from ShopBot is declared in the plan §7 with a reason, so a
 # reviewer can diff intent rather than rediscovering it.
 
+# Commit the running image was built from. Set by the deploy workflow; "unknown" is honest for a
+# manual `helm install`, and the matrix refuses to mark a cell `valid` without it (D14).
+buildSha: unknown
+
 image:
   repository: ghcr.io/mixermachine/connectiondoctor
   tag: latest

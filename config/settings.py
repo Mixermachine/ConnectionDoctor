@@ -93,6 +93,10 @@ class Settings(BaseSettings):
     api_enabled: bool = True
 
     # -- UDP measurement -------------------------------------------------------
+    # Commit the running image was built from. `latest` is the image tag, so without this a result
+    # cannot be tied to the code that produced it, and two iterations get silently pooled (D14).
+    build_sha: str = "unknown"
+
     udp_enabled: bool = True
     udp_host: str = "0.0.0.0"
     udp_port: int = 8443

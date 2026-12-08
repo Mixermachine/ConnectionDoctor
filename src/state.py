@@ -49,6 +49,7 @@ class InstrumentState:
         counters = self.snapshot_counters()
         return {
             "version": self.extra.get("version", "unknown"),
+            "build_sha": self.extra.get("build_sha", "unknown"),
             "admission_state": self.admission_state,
             "uptime_s": round(self.uptime_s, 3),
             "started_at_wall": round(self.started_at_wall, 3),

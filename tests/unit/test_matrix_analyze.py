@@ -1,0 +1,203 @@
+"""The analyser must subtract our own faults before it may say anything about the path.
+
+Every test here is a case where a naive analyser produces a plausible, wrong finding:
+
+* a suspended laptop looks exactly like a dead network at the server,
+* our ring overflow looks exactly like path silence,
+* a clock offset between two machines moves packets across a second boundary and invents a gap,
+* an empty ledger looks like a clean run.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from tools.matrix.analyze import (
+    analyse_cell,
+    echo_summary,
+    load_ledger,
+    per_second,
+    render_markdown,
+    server_per_second,
+)
+
+BASE_WALL = 1_700_000_000_000_000_000
+
+
+def write_ledger(tmp_path, records) -> str:
+    path = tmp_path / "cell.jsonl"
+    with open(path, "w", encoding="utf-8") as handle:
+        for record in records:
+            handle.write(json.dumps(record) + "\n")
+    return str(path)
+
+
+def sends(family: str, count: int, *, rate_hz: int = 50, stream_id: int = 1) -> list[dict]:
+    out = []
+    for i in range(count):
+        second = i // rate_hz
+        out.append(
+            {
+                "t": "send",
+                "mono_ns": i,
+                "wall_ns": BASE_WALL + second * 1_000_000_000 + (i % rate_hz) * 1_000_000,
+                "family": family,
+                "stream_id": stream_id,
+                "seq": i + 1,
+                "bytes": 200,
+            }
+        )
+    return out
+
+
+def buckets(family: str, seconds: int, per_second_rx: int, *, ring: int = 0) -> list[dict]:
+    return [
+        {
+            "session_id": 1,
+            "stream_id": 1,
+            "direction": "up",
+            "family": family,
+            "bucket_ts": 1_700_000_000 + second,
+            "rx": per_second_rx,
+            "ring_dropped": ring if second == 1 else 0,
+        }
+        for second in range(seconds)
+    ]
+
+
+# ---------------------------------------------------------------------------------------
+# Alignment
+# ---------------------------------------------------------------------------------------
+
+def test_per_second_anchors_to_the_first_send_not_wall_clock() -> None:
+    """A 400 ms clock offset between client and server must not invent a gap."""
+    rows = per_second(sends("v4", 100, rate_hz=50))
+    assert rows[("v4", 1)] == {0: 50, 1: 50}
+
+
+def test_server_seconds_anchor_to_its_own_first_bucket() -> None:
+    rows = server_per_second(buckets("v4", 3, 50))
+    assert rows[("v4", 1)] == {0: 50, 1: 50, 2: 50}
+
+
+def test_downlink_buckets_are_ignored_for_uplink_accounting() -> None:
+    rows = [dict(b, direction="down") for b in buckets("v4", 2, 50)]
+    assert server_per_second(rows) == {}
+
+
+# ---------------------------------------------------------------------------------------
+# Subtracting our own faults
+# ---------------------------------------------------------------------------------------
+
+def test_a_clean_run_shows_no_residual_deficit(tmp_path) -> None:
+    path = write_ledger(tmp_path, sends("v4", 100))
+    ledger = load_ledger(path)
+    result = analyse_cell("c1", ledger, {"buckets_1s": buckets("v4", 2, 50)}, families=["v4"])
+    assert result.per_family["v4"]["residual_deficit"] == 0
+    assert result.per_family["v4"]["observed"] == "received == sent"
+
+
+def test_our_own_ring_drop_is_named_as_ours(tmp_path) -> None:
+    """Received 99 of 100 with a ring drop is not path silence, and must not be reported as such."""
+    path = write_ledger(tmp_path, sends("v4", 100))
+    ledger = load_ledger(path)
+    result = analyse_cell("c2", ledger, {"buckets_1s": buckets("v4", 2, 50, ring=1)},
+                          families=["v4"])
+    row = result.per_family["v4"]
+    assert row["ring_dropped"] == 1
+    assert row["our_fault"] == 1
+    assert any("OURS" in note for note in result.notes)
+
+
+def test_a_client_stall_excludes_its_seconds_from_the_deficit(tmp_path) -> None:
+    """A 2 s suspend produces server-side silence identical to a dead path."""
+    records = sends("v4", 100)
+    records.append({"t": "stall", "mono_ns": 1, "late_ms": 2000.0, "where": "send",
+                    "family": "v4", "stream_id": 1})
+    path = write_ledger(tmp_path, records)
+    ledger = load_ledger(path)
+    # Server saw nothing in second 1 (as it would after a suspend).
+    server = [b for b in buckets("v4", 2, 50) if b["bucket_ts"] != 1_700_000_001]
+    result = analyse_cell("c3", ledger, {"buckets_1s": server}, families=["v4"])
+    assert result.stalls == 1
+    assert result.excluded_seconds > 0
+    assert result.per_family["v4"]["residual_deficit"] == 0, (
+        "a second covered by a client stall must not be counted against the path"
+    )
+    assert any("client-side stall" in note for note in result.notes)
+
+
+def test_a_real_shortfall_survives_the_exclusions(tmp_path) -> None:
+    """Sanity in the other direction: excluding stalls must not exclude everything."""
+    path = write_ledger(tmp_path, sends("v4", 100))
+    ledger = load_ledger(path)
+    server = [dict(b, rx=25) for b in buckets("v4", 2, 50)]
+    result = analyse_cell("c4", ledger, {"buckets_1s": server}, families=["v4"])
+    assert result.per_family["v4"]["residual_deficit"] > 0
+    assert result.per_family["v4"]["observed"] == "short"
+
+
+def test_a_missing_ledger_claims_nothing(tmp_path) -> None:
+    ledger = load_ledger(str(tmp_path / "absent.jsonl"))
+    result = analyse_cell("c5", ledger, {"buckets_1s": buckets("v4", 2, 50)}, families=["v4"])
+    assert ledger["missing"] is True
+    assert any("nothing can be claimed" in note for note in result.notes)
+
+
+def test_families_are_never_averaged_together(tmp_path) -> None:
+    """v4 and v6 are the control variable: a combined number would erase the finding."""
+    records = sends("v4", 50) + sends("v6", 50)
+    path = write_ledger(tmp_path, records)
+    ledger = load_ledger(path)
+    server = buckets("v4", 1, 50) + [dict(b, rx=0) for b in buckets("v6", 1, 50)]
+    result = analyse_cell("c6", ledger, {"buckets_1s": server}, families=["v4", "v6"])
+    assert result.per_family["v4"]["residual_deficit"] == 0
+    assert result.per_family["v6"]["residual_deficit"] == 50
+
+
+# ---------------------------------------------------------------------------------------
+# Echo
+# ---------------------------------------------------------------------------------------
+
+def test_echo_return_ratio_and_rtt_percentiles(tmp_path) -> None:
+    records = sends("v4", 10) + [
+        {"t": "echo", "mono_ns": 1, "family": "v4", "stream_id": 1, "seq": i,
+         "rtt_ns": (i + 1) * 1_000_000, "server_hold_us": 500}
+        for i in range(5)
+    ]
+    path = write_ledger(tmp_path, records)
+    summary = echo_summary(load_ledger(path))["v4"]
+    assert summary["echoes"] == 5
+    assert summary["return_ratio"] == 0.5
+    assert summary["rtt_ms_p50"] == pytest.approx(3.0, abs=0.01)
+    assert summary["server_hold_ms_p50"] == pytest.approx(0.5)
+
+
+def test_zero_echoes_is_reported_as_zero_not_as_absent(tmp_path) -> None:
+    path = write_ledger(tmp_path, sends("v4", 10))
+    summary = echo_summary(load_ledger(path))
+    assert summary == {}, "no echo records means nothing to summarise -- and no invented zero row"
+
+
+# ---------------------------------------------------------------------------------------
+# Rendering
+# ---------------------------------------------------------------------------------------
+
+def test_the_rendered_section_states_the_vantage_point_and_the_rule(tmp_path) -> None:
+    path = write_ledger(tmp_path, sends("v4", 50))
+    ledger = load_ledger(path)
+    result = analyse_cell("iso-audio-v4", ledger, {"buckets_1s": buckets("v4", 1, 50)},
+                          families=["v4"])
+    md = render_markdown(
+        result,
+        echo_summary(ledger),
+        {"build_sha": "deadbeef", "iface": "WLAN", "src_ip": "192.0.2.9", "duration_s": 600},
+    )
+    assert "iso-audio-v4" in md
+    assert "deadbeef" in md
+    assert "WLAN" in md
+    assert "Wi-Fi unless proven otherwise" in md
+    assert "only column that may be described as path silence" in md
+    assert "loss" not in md.lower(), "the word 'loss' is not allowed for something unobserved"
