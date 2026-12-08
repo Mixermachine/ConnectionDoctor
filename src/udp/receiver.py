@@ -49,6 +49,8 @@ class IngestStats:
     replay_too_old: int = 0
     source_change: int = 0
     rate_limited: int = 0
+    unknown_stream: int = 0
+    family_mismatch: int = 0
 
     def as_dict(self) -> dict[str, int]:
         return {
@@ -62,6 +64,8 @@ class IngestStats:
             "replay_too_old": self.replay_too_old,
             "source_change": self.source_change,
             "rate_limited": self.rate_limited,
+            "unknown_stream": self.unknown_stream,
+            "family_mismatch": self.family_mismatch,
         }
 
 
@@ -70,6 +74,9 @@ class _SessionIngest:
     key: bytes
     replay: ReplayWindow
     pps: dict[int, Any] = field(default_factory=dict)
+    # The issued shape: every (stream_id, family) this session may use.
+    stream_ids: set[int] = field(default_factory=set)
+    allowed: set[tuple[int, str]] = field(default_factory=set)
 
 
 class Ingest:
@@ -113,6 +120,14 @@ class Ingest:
             )
             for stream_id, budget in session.pps_budget.items():
                 entry.pps[stream_id] = TokenBucket(rate=budget, burst=max(budget, 50.0))
+            # The shape this session was issued: which streams exist, and on which families.
+            # Built once, so the hot path is two set lookups instead of a scan of the plan.
+            entry.stream_ids = {plan.stream_id for plan in session.streams}
+            entry.allowed = {
+                (plan.stream_id, family)
+                for plan in session.streams
+                for family in plan.families
+            }
             self._sessions[session.session_id] = entry
 
     def untrack(self, session_id: int) -> None:
@@ -209,6 +224,24 @@ class Ingest:
         if verdict is ReplayVerdict.TOO_OLD:
             self.stats.replay_too_old += 1
             self.state.incr("replay_too_old")
+            return
+
+        # 4b. Shape. A datagram must name a stream this session was issued, on a family that stream
+        #     declared. Without this:
+        #       * a v6 datagram on a v4-only stream was counted under v6, which destroys the
+        #         single-family cells -- they stop being controls and the v4/v6 differential is
+        #         no longer interpretable;
+        #       * an unallocated stream_id created a ring, inventing a phantom stream that inflates
+        #         the session total and corrupts per-stream attribution.
+        #     Rejected before pinning on purpose: a wrong-family packet must not create a pin that
+        #     the downlink would then use.
+        if (pkt.stream_id, family) not in entry.allowed:
+            if pkt.stream_id not in entry.stream_ids:
+                self.stats.unknown_stream += 1
+                self.state.incr("unknown_stream")
+            else:
+                self.stats.family_mismatch += 1
+                self.state.incr("family_mismatch")
             return
 
         # 5. Pinning: a changed tuple is an event, and never becomes the downlink destination.

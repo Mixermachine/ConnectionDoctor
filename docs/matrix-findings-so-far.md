@@ -49,3 +49,28 @@ was invisible — precisely the window in which someone starts a night run and w
 
 31 runnable cells, 4.77 h: 21 UDP (3 modes x 3 family configs, plus presets), 3 HTTPS/TCP,
 3 TLS-handshake, 4 parallel. Two modes cannot be run and are named rather than dropped.
+
+## F6 — a datagram could name a family its stream never declared
+
+Found by the fault-injection suite (H8 in the plan). `Ingest.handle` appended to rings keyed by
+`(session, stream, family)` without checking that the arriving family was in the stream's plan.
+
+Consequence: a v6 datagram on a `families=("v4",)` stream was **counted under v6**. The v4-only and
+v6-only cells are the *controls* that make the differential interpretable; with this bug they are not
+controls at all, and a stray packet silently contaminates the comparison the whole matrix exists to
+produce.
+
+Fixed: the shape a session was issued (`stream_id`, `family`) is built once at `track()` and checked
+before pinning — deliberately before, so a wrong-family packet cannot create a pin that the downlink
+would then use. Counter: `family_mismatch`.
+
+## F7 — a datagram could invent a stream
+
+Same suite, same step. A `stream_id` that was never allocated created a ring and was counted.
+
+Consequence: a client bug, or anyone holding a valid session key, could create phantom streams that
+inflate the session total and break per-stream attribution — the numbers would look plausible and be
+wrong.
+
+Fixed by the same shape check. Counter: `unknown_stream`. Both are now pinned by tests that assert
+the *absence* of the side effect, not just the presence of the counter.
