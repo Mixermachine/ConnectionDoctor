@@ -256,6 +256,51 @@ function show(value) {
   return value === null || value === undefined ? 'unobserved' : String(value);
 }
 
+/* -- retention ------------------------------------------------------------ */
+function bytes(value) {
+  if (value === null || value === undefined) return 'unobserved';
+  const units = ['B', 'KiB', 'MiB', 'GiB'];
+  let index = 0;
+  let size = Number(value);
+  while (size >= 1024 && index < units.length - 1) {
+    size /= 1024;
+    index += 1;
+  }
+  return size.toFixed(index === 0 ? 0 : 1) + ' ' + units[index];
+}
+
+async function loadRetention() {
+  const body = await api('/api/admin/retention');
+  el('ret-live').textContent = bytes(body.size.live_bytes);
+  el('ret-cap').textContent = bytes(body.size.cap_bytes);
+  el('ret-over').textContent = body.size.over_by_bytes
+    ? bytes(body.size.over_by_bytes)
+    : 'not over';
+  el('ret-age').textContent = String(body.age.sessions);
+  const usage = body.usage || {};
+  el('ret-result').textContent =
+    'stored: ' + (usage.sessions || 0) + ' session(s), ' + (usage.buckets || 0) + ' bucket row(s), ' +
+    (usage.gaps || 0) + ' gap(s), ' + (usage.audit_rows || 0) + ' audit row(s). ' +
+    'This preview deleted nothing.';
+}
+
+async function prune() {
+  const confirm = el('ret-confirm').value.trim();
+  try {
+    const body = await api('/api/admin/retention/prune', {
+      method: 'POST',
+      body: { confirm },
+    });
+    el('ret-result').textContent =
+      'pruned ' + body.deleted_sessions + ' session(s) (' + body.deleted_by_age + ' by age, ' +
+      body.deleted_by_size + ' by size); live data now ' + bytes(body.live_bytes_after) +
+      (body.under_cap ? '' : ' — still over the cap, because active sessions cannot be pruned');
+  } catch (err) {
+    el('ret-result').textContent = 'prune refused: ' + err.code + ' (' + err.message + ')';
+  }
+  await loadRetention();
+}
+
 /* -- audit ---------------------------------------------------------------- */
 async function loadAudit() {
   const body = await api('/api/admin/audit?limit=200');
@@ -279,6 +324,7 @@ async function refresh() {
     await loadRequests();
     await loadClients();
     await loadSessions();
+    await loadRetention();
     await loadAudit();
     setStatus('loaded', false);
   } catch (err) {
@@ -304,6 +350,7 @@ document.addEventListener('DOMContentLoaded', () => {
   });
   el('refresh').addEventListener('click', refresh);
   el('create-client').addEventListener('click', createClient);
+  el('ret-prune').addEventListener('click', prune);
   el('sessions').addEventListener('click', (event) => {
     const id = event.target.getAttribute('data-session');
     if (id) loadDashboard(id);

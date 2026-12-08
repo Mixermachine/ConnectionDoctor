@@ -41,7 +41,10 @@ jobs:
         run: flake8 --select=F821,F811,F841 src/ config/ tests/ tools/
 
       - name: Unit + integration tests
-        run: pytest -q
+        # A coverage floor, set below what the suite reaches today rather than at a round number.
+        # It exists to catch a *drop*: a module that silently loses its tests should fail the build,
+        # and a threshold nobody has to think about is a threshold that never catches that.
+        run: pytest -q --cov=src --cov=config --cov-fail-under=75
 
       - name: Timing-sensitive path, isolated re-run
         # Runs separately so scheduler jitter from the rest of the suite cannot make it flaky,

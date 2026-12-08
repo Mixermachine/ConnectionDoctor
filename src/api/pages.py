@@ -221,6 +221,26 @@ in this browser tab and is never written to a cookie or a server log. Close the 
 </section>
 
 <section>
+<h2>Retention</h2>
+<p class="muted">
+Usage and a preview of what a prune would remove. The preview deletes nothing; the prune needs the
+word below typed into the box, and the server checks it too.
+</p>
+<div class="cards">
+<div class="card"><span class="label">live data</span><span id="ret-live" class="value">unobserved</span></div>
+<div class="card"><span class="label">cap</span><span id="ret-cap" class="value">unobserved</span></div>
+<div class="card"><span class="label">over cap by</span><span id="ret-over" class="value">unobserved</span></div>
+<div class="card"><span class="label">sessions past the age limit</span><span id="ret-age" class="value">unobserved</span></div>
+</div>
+<div class="row">
+<label for="ret-confirm">type <code>prune</code> to confirm</label>
+<input id="ret-confirm" type="text" autocomplete="off" placeholder="prune">
+<button id="ret-prune" type="button">Prune now</button>
+</div>
+<p id="ret-result" class="muted"></p>
+</section>
+
+<section>
 <h2>Audit</h2>
 <p class="muted">Append-only. This screen has no write path.</p>
 <div id="audit" class="table-host"></div>

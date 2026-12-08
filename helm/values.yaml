@@ -13,6 +13,9 @@ image:
   repository: ghcr.io/mixermachine/connectiondoctor
   tag: latest
   pullPolicy: Always
+  # A wrong tag must fail the rollout, not silently keep the old pod serving. With this off, a typo in
+  # the tag leaves the previous build running and the deploy reports success.
+  failOnErr: true
 
 # HTTP is ordinary: Traefik fronts it on :443 and reaches the pod on this port.
 service:

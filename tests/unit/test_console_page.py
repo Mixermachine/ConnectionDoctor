@@ -99,3 +99,36 @@ async def test_the_shell_has_a_dashboard_host(client) -> None:
     assert 'id="dashboard"' in body
     assert 'id="sessions"' in body
     assert "never a tick and never a zero" in body
+
+
+async def test_the_retention_screen_shows_a_preview_before_any_prune(client) -> None:
+    """The gate's words: usage and a prune preview, mutating nothing.
+
+    The screen must be able to tell the operator what would be removed *before* they type the word.
+    """
+    shell = await (await client.get("/console")).text()
+    assert 'id="ret-live"' in shell
+    assert 'id="ret-over"' in shell
+    assert 'id="ret-confirm"' in shell
+    assert "The preview deletes nothing" in shell
+
+    script = await (await client.get("/static/console.js")).text()
+    assert "loadRetention" in script
+    assert "api('/api/admin/retention')" in script
+    assert "This preview deleted nothing." in script
+    # The confirmation is typed, and the server checks it again: the page must not pretend to be the
+    # guard.
+    assert "body: { confirm }" in script
+
+
+async def test_the_retention_screen_reports_a_cap_it_could_not_reach(client) -> None:
+    """An unreachable cap must be stated, not glossed: active sessions cannot be pruned."""
+    script = await (await client.get("/static/console.js")).text()
+    assert "still over the cap, because active sessions cannot be pruned" in script
+
+
+async def test_sizes_are_rendered_in_units_not_raw_bytes(client) -> None:
+    """5 GiB is legible; 5368709120 is not, and an operator should not have to count digits."""
+    script = await (await client.get("/static/console.js")).text()
+    assert "GiB" in script and "MiB" in script
+    assert "unobserved" in script

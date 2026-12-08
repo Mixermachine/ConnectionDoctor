@@ -119,6 +119,13 @@ jobs:
           # and `helm template` and is rejected only by the API server's schema — which is exactly
           # how a release failed after a fully green pipeline. tools/check_render.py asserts shapes.
           python tools/check_render.py /tmp/rendered.yaml
+          # The deploy render must carry an immutable tag, and the chart's failOnErr guard must
+          # actually fire: a guard nobody exercises is a guard that silently stops working.
+          helm template "$RELEASE" ./helm --namespace "$NAMESPACE" --set image.tag="sha-check" --set image.failOnErr=true > /dev/null
+          if helm template "$RELEASE" ./helm --namespace "$NAMESPACE" --set image.tag="" --set image.failOnErr=true > /dev/null 2>&1; then
+            echo "::error::image.failOnErr did not reject an empty image tag"
+            exit 1
+          fi
 
       - name: Deploy Helm release
         run: |
