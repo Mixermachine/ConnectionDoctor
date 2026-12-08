@@ -305,15 +305,21 @@ class MatrixClient:
         )
         wire = encode(packet, self.key)
         mono = self.mono_ns()
+        # Register the expected reply BEFORE sending. The server can echo in tens of microseconds on
+        # a fast path, and the reply thread would then find no entry: the reply was counted unknown,
+        # the entry leaked, and the downlink looked worse than it was. Measured on loopback: 10 of 608
+        # replies were unmatched for exactly this reason.
+        channel.note_sent(stream.stream_id, seq, mono, len(wire))
         try:
             channel.sock.send(wire)
         except OSError:
             channel.send_errors += 1
+            # Undo the reservation: nothing was sent, so no reply will ever match it.
+            channel.take_outstanding(stream.stream_id, seq)
             self.ledger.write(
                 {"t": "send_error", "mono_ns": mono, "family": family, "stream_id": stream.stream_id}
             )
             return 0
-        channel.note_sent(stream.stream_id, seq, mono, len(wire))
         self._last_activity = self.clock()
         self.ledger.write(
             {
@@ -459,7 +465,20 @@ class MatrixClient:
                 continue
             sent_at = channel.take_outstanding(packet.stream_id, packet.seq)
             if sent_at is None:
+                # A reply we cannot match is evidence, not noise: either the server echoed twice or
+                # the client popped the entry already. Counting it and moving on made that
+                # indistinguishable from a lost reply, and the ledger could not answer the question
+                # afterwards because nothing was written.
                 channel.echo_unknown += 1
+                self.ledger.write(
+                    {
+                        "t": "echo_unknown",
+                        "mono_ns": mono,
+                        "family": family,
+                        "stream_id": packet.stream_id,
+                        "seq": packet.seq,
+                    }
+                )
                 continue
             channel.echoes += 1
             hold_us = packet.trailer.server_hold_us if packet.trailer else 0

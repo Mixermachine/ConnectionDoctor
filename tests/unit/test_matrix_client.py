@@ -333,3 +333,21 @@ def test_resuming_after_suppression_does_not_burst(tmp_path) -> None:
     # 0.5 s at 10 Hz is ~5 datagrams. A catch-up burst would be ~10x that.
     assert 3 <= len(sends) <= 8, f"expected a clean resume, got {len(sends)} sends"
     client.close()
+
+
+def test_the_expected_reply_is_registered_before_the_datagram_is_sent() -> None:
+    """The server can echo in tens of microseconds; the reply must never beat its own reservation.
+
+    Measured on loopback before this fix: 10 of 608 replies were unmatched, each one leaving a stale
+    entry behind and making the downlink look worse than it was.
+    """
+    import inspect
+
+    from tools.matrix import client as client_module
+
+    source = inspect.getsource(client_module.MatrixClient.send_one)
+    note = source.index("note_sent")
+    send = source.index(".send(wire)")
+    assert note < send, "the reservation must happen before the send, not after it"
+    # A failed send must not leave the reservation behind.
+    assert "take_outstanding" in source[source.index("except OSError:"):]

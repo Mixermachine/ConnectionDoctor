@@ -207,3 +207,21 @@ deletion) rather than an invented per-session byte estimate.
 
 Verified: pruning one session removed its 5 bucket rows with it, and every child table was empty
 afterwards.
+
+## F18 — the client reserved the expected reply *after* sending, so fast replies were discarded
+
+The client records "I expect a reply for (stream, seq)" so that a returning echo can be matched to its
+send. That reservation happened **after** `send()`, and the server can echo in tens of microseconds on
+a fast path. A reply arriving first found no entry: it was counted `echo_unknown` and thrown away, the
+reservation then leaked, and the send appeared to have no reply at all.
+
+Measured on loopback with the client's own agent: **10 of 608 replies were unmatched (1.6 %)**, and the
+downlink therefore looked worse than it was. On a slower path the race is rarer, which is the worst
+possible behaviour: the error would appear only on the good runs.
+
+Fixed by reserving before sending, and undoing the reservation when the send itself fails. Same run
+afterwards: **608 sends, 608 echoes, 0 unknown, 0 sends without a reply.**
+
+Unmatched replies are now written to the ledger as `echo_unknown` rows instead of only being counted.
+A reply we cannot match is evidence — of a duplicate, of a race, or of a bug — and a counter nobody can
+trace afterwards is how this one stayed invisible.
