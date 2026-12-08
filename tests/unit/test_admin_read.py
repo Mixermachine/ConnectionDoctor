@@ -301,3 +301,32 @@ async def test_the_device_route_requires_a_token_at_all(client) -> None:
     c, store = client
     resp = await c.get(f"/api/sessions/{store.session_id}/analysis")
     assert resp.status == 401
+
+
+async def test_me_reports_the_tokens_own_identity(client) -> None:
+    """`enroll` needs to confirm what a token is without being able to enumerate anything else."""
+    c, store = client
+    resp = await c.get("/api/me", headers=auth(store.device_token))
+    assert resp.status == 200
+    body = await resp.json()
+    assert body["label"] == "laptop"
+    assert body["scope"] == "request"
+    assert body["client_id"] is not None
+
+
+async def test_me_requires_a_token_and_never_echoes_it(client) -> None:
+    c, store = client
+    assert (await c.get("/api/me")).status == 401
+    resp = await c.get("/api/me", headers=auth(store.device_token))
+    body = await resp.text()
+    assert store.device_token not in body
+
+
+async def test_a_revoked_token_is_refused_by_me(client) -> None:
+    """A revoked device must look revoked, not like a network failure."""
+    c, store = client
+    _, token = store.registry.create(label="doomed", scope="request", created_by="test")
+    client_id = store.registry.authenticate(token).client_id
+    store.registry.revoke(client_id, actor="test")
+    resp = await c.get("/api/me", headers=auth(token))
+    assert resp.status == 401

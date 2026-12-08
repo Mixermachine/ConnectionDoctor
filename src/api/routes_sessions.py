@@ -480,6 +480,27 @@ def _row_dict(row: Any) -> dict[str, Any]:
     return {key: row[key] for key in row.keys()}
 
 
+@require_device
+async def whoami(request: web.Request) -> web.Response:
+    """What this token is, for `connectiondoctor-agent enroll`.
+
+    A device route rather than an admin one: the client needs to confirm *its own* identity, not to
+    enumerate others. Deliberately minimal -- label, scope, allowed modes -- so an enrolled agent
+    cannot use it to learn about the deployment.
+    """
+    auth = request["auth"]
+    return _json(
+        {
+            "label": auth.label,
+            "scope": getattr(auth, "scope", None),
+            "client_id": getattr(auth, "client_id", None),
+            # The token's own mode restriction, if any. Empty means "whatever the grant allows" --
+            # an agent must not read an empty list as "no modes permitted".
+            "allowed_modes": list(getattr(auth, "allowed_modes", ()) or ()),
+        }
+    )
+
+
 @require_admin
 async def admin_list_sessions(request: web.Request) -> web.Response:
     """Recent sessions, newest first. Enough to find a run; not enough to analyse one."""
@@ -617,6 +638,7 @@ async def admin_session_analysis(request: web.Request) -> web.Response:
 ROUTES: list[tuple[str, str, Any]] = [
     ("GET", "/api/sessions/{session_id}", session_detail),
     ("GET", "/api/sessions/{session_id}/analysis", my_session_analysis),
+    ("GET", "/api/me", whoami),
     ("POST", "/api/sessions", create_session),
     ("POST", "/api/sessions/{session_id}/stop", stop_session),
     ("GET", "/api/requests/{request_id}", poll_request),
