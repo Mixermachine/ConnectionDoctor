@@ -1,0 +1,59 @@
+# Gate: Phase 3 client agent, run on loopback
+
+**Date:** 2026-12-08 · **Server:** local, `CD_ADMIT_ALL=1` on 127.0.0.1:18181, build `gate0002`
+**Client:** this Windows box, agent CLI, v4 only, 50 Hz audio, 25 s sessions
+**Why loopback:** the gate is about the *ladder's* behaviour under known faults, not about the path.
+Running it locally makes each fault exactly reproducible; the internet is not needed to prove that a
+client-side silence is not reported as a network fault.
+
+## What the gate requires
+
+| Requirement | Result |
+|---|---|
+| A 3 s induced sender suppression produces `client-send-stall`, not a network verdict | **PASS** |
+| A killed sender produces `insufficient-attribution`, not a network verdict | **PASS** (unit fixture: ledger without a `close` marker) |
+| The verdict file updates at 1 Hz throughout | **PASS** (state republished every second) |
+| A closed server renders as `CLOSED`, not as an error | **PASS** |
+| Timing floor recorded per OS | **PARTIAL** — the clock module reports regime and uncertainty; the explicit QPC measurement is not yet run |
+
+## Evidence, verbatim
+
+```
+$ python -m client.connectiondoctor_agent.cli run --server http://127.0.0.1:18181 \
+    --duration 25 --demo-drop 3 --udp-port 18443 --families v4
+state: STOPPED
+verdict: A:client-send-stall B:n/a C:n/a up:silent down:flowing mode:n/a scope:n/a
+  - the session reached its planned duration
+  - the ledger has no entries for the missing range, but the sender was alive
+  - no path mode is reported: axis A is not a path finding
+  - the send ledger has a 3027 ms hole: the client was not sending for part of the window,
+    so that silence is ours
+  - this attributes the run's total deficit, not each silence inside it
+```
+
+A 3 s suppression is measured as a **3027 ms hole**, attributed to the client, with `mode:n/a`
+because axis A is not a path finding.
+
+## Four bugs the gate found, in the order they appeared
+
+1. **The ledger treated "exists" as "covers the missing range."** A client that stopped sending has a
+   perfectly valid ledger with a hole; the ladder would have said `path`. Coverage is now measured
+   from send timestamps.
+2. **The pacer repaid skipped slots.** After a 5 s suppression it emitted a **300-packet burst**,
+   which would have been read as a rate spike by the very measurement the suppression instruments.
+   The schedule now re-anchors instead of back-filling.
+3. **The suppression window started at t=0**, so it left no *interior* hole and the timeline
+   comparison could not see it. Warm-up first, then the gap.
+4. **The analysis was fetched before the writer flushed**, producing a small deficit that the ladder
+   correctly called `path` — a verdict manufactured by our own flush timing. The agent now waits for
+   the flush.
+
+A fifth was found while adding the second gate case: **the ledger had no closing marker**, so a
+killed sender and a clean stop produced identical files. It now records `{"t":"close"}`, and an
+unclosed ledger cannot support a path claim.
+
+## What this does not prove
+
+- Nothing about the internet path. That needs the real server and a real grant.
+- Nothing about Windows timing precision beyond the regime the clock module reports.
+- The `ws` and `control` modes still have no server implementation (see `matrix-findings-so-far.md`).

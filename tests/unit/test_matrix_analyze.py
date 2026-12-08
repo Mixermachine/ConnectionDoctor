@@ -245,7 +245,7 @@ def test_a_short_family_is_attributed_with_the_family_differential() -> None:
     from tools.matrix.analyze import cell_verdict
 
     ledger = {"sends": sends("v4", 50) + sends("v6", 50), "echoes": [], "stalls": [],
-              "missing": False}
+              "missing": False, "closed": True}
     server = {
         "buckets_1s": buckets("v4", 1, 50) + [dict(b, rx=0) for b in buckets("v6", 1, 50)],
         "identity": {},
@@ -298,7 +298,7 @@ def test_the_verdict_never_says_loss() -> None:
     from tools.matrix.analyze import cell_verdict
 
     ledger = {"sends": sends("v4", 50) + sends("v6", 50), "echoes": [], "stalls": [],
-              "missing": False}
+              "missing": False, "closed": True}
     server = {"buckets_1s": [dict(b, rx=0) for b in buckets("v4", 1, 50)]
                              + [dict(b, rx=0) for b in buckets("v6", 1, 50)], "identity": {}}
     verdict = cell_verdict("both", ledger, server, families=["v4", "v6"])
@@ -318,7 +318,7 @@ def test_a_ledger_hole_is_our_silence_not_the_paths() -> None:
         sends.append({"family": "v4", "stream_id": 1, "seq": 51 + i,
                       "mono_ns": 3_000_000_000 + i * 20_000_000,
                       "wall_ns": 1_700_000_003_000_000_000 + i * 20_000_000})
-    ledger = {"sends": sends, "echoes": [], "stalls": [], "missing": False}
+    ledger = {"sends": sends, "echoes": [], "stalls": [], "missing": False, "closed": True}
     # The server saw fewer than were sent, and the ledger shows why: the client stopped sending.
     server = {"buckets_1s": [{"family": "v4", "direction": "up", "rx": 60, "bucket_ts": 1,
                               "ring_dropped": 0, "rxq_dropped": 0}], "identity": {}}
@@ -338,10 +338,40 @@ def test_a_continuous_ledger_with_a_short_server_is_the_path() -> None:
 
     sends = [{"family": "v4", "stream_id": 1, "seq": i + 1, "mono_ns": i * 20_000_000,
               "wall_ns": 1_700_000_000_000_000_000 + i * 20_000_000} for i in range(100)]
-    ledger = {"sends": sends, "echoes": [], "stalls": [], "missing": False}
+    ledger = {"sends": sends, "echoes": [], "stalls": [], "missing": False, "closed": True}
     server = {"buckets_1s": [{"family": "v4", "direction": "up", "rx": 60, "bucket_ts": 1,
                               "ring_dropped": 0, "rxq_dropped": 0}], "identity": {}}
 
     payload = analyze_cell_evidence(cell_id="path", ledger=ledger,
                                     server_analysis=server, families=["v4"])
+    assert payload["axis_a"] == "path"
+
+
+def test_an_unclosed_ledger_cannot_support_a_path_claim() -> None:
+    """The gate's other half: a killed sender must not become a network verdict."""
+    from src.analysis.compose import analyze_cell_evidence
+
+    sends = [{"family": "v4", "stream_id": 1, "seq": i + 1, "mono_ns": i * 20_000_000,
+              "wall_ns": 1_700_000_000_000_000_000 + i * 20_000_000} for i in range(100)]
+    ledger = {"sends": sends, "echoes": [], "stalls": [], "missing": False, "closed": False}
+    server = {"buckets_1s": [{"family": "v4", "direction": "up", "rx": 60, "bucket_ts": 1,
+                              "ring_dropped": 0, "rxq_dropped": 0}], "identity": {}}
+
+    payload = analyze_cell_evidence(cell_id="killed", ledger=ledger, server_analysis=server,
+                                    families=["v4"])
+    assert payload["axis_a"] == "insufficient-attribution"
+    assert payload["mode"] == "n/a"
+
+
+def test_a_closed_ledger_can_support_a_path_claim() -> None:
+    from src.analysis.compose import analyze_cell_evidence
+
+    sends = [{"family": "v4", "stream_id": 1, "seq": i + 1, "mono_ns": i * 20_000_000,
+              "wall_ns": 1_700_000_000_000_000_000 + i * 20_000_000} for i in range(100)]
+    ledger = {"sends": sends, "echoes": [], "stalls": [], "missing": False, "closed": True}
+    server = {"buckets_1s": [{"family": "v4", "direction": "up", "rx": 60, "bucket_ts": 1,
+                              "ring_dropped": 0, "rxq_dropped": 0}], "identity": {}}
+
+    payload = analyze_cell_evidence(cell_id="ok", ledger=ledger, server_analysis=server,
+                                    families=["v4"])
     assert payload["axis_a"] == "path"

@@ -280,3 +280,56 @@ def test_a_tampered_echo_is_counted_separately_from_a_missing_one(tmp_path) -> N
     assert client.channels["v4"].echo_bad_mac == 1
     assert client.channels["v4"].echoes == 0
     client.close()
+
+
+def test_a_suppression_window_creates_a_ledger_hole_not_a_stall_claim(tmp_path) -> None:
+    """The gate's instrument: silence with the process alive must be a hole, never a stall.
+
+    A `stall` record means the process was not scheduled; a suppression is deliberate. Conflating them
+    would let the agent blame its own injected silence on the machine, and the gate would pass for the
+    wrong reason.
+    """
+    clock = FakeClock()
+    client, sock = make_client(tmp_path, clock, rate_hz=10.0)
+    stream = client.streams[0]
+    client.suppress_until = clock.now + 1.0
+
+    client._send_loop(stream, "v4", deadline=clock.now + 1.0)
+
+    records = [json.loads(line) for line in open(client.ledger.path, encoding="utf-8")]
+    assert [r for r in records if r["t"] == "send"] == [], "nothing may be sent while suppressed"
+    assert [r for r in records if r["t"] == "stall"] == [], "suppression is not a deschedule"
+    assert sock.sent == []
+    client.close()
+
+
+def test_sending_resumes_after_the_suppression_window(tmp_path) -> None:
+    clock = FakeClock()
+    client, sock = make_client(tmp_path, clock, rate_hz=10.0)
+    stream = client.streams[0]
+    client.suppress_until = clock.now + 0.5
+    client._send_loop(stream, "v4", deadline=clock.now + 1.0)
+
+    sends = [json.loads(line) for line in open(client.ledger.path, encoding="utf-8")]
+    assert len([r for r in sends if r["t"] == "send"]) > 0
+    assert len(sock.sent) > 0
+    client.close()
+
+
+def test_resuming_after_suppression_does_not_burst(tmp_path) -> None:
+    """The pacer must not repay skipped slots. A 5 s pause once produced a 300-packet burst.
+
+    That burst would be read as a rate spike by the very measurement the suppression instruments.
+    """
+    clock = FakeClock()
+    client, _ = make_client(tmp_path, clock, rate_hz=10.0)
+    stream = client.streams[0]
+    client.suppress_until = clock.now + 1.0
+
+    client._send_loop(stream, "v4", deadline=clock.now + 1.5)
+
+    sends = [json.loads(line) for line in open(client.ledger.path, encoding="utf-8")]
+    sends = [r for r in sends if r["t"] == "send"]
+    # 0.5 s at 10 Hz is ~5 datagrams. A catch-up burst would be ~10x that.
+    assert 3 <= len(sends) <= 8, f"expected a clean resume, got {len(sends)} sends"
+    client.close()

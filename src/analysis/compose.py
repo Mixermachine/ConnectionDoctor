@@ -59,7 +59,13 @@ def analyze_cell_evidence(
     buckets = [b for b in (server_analysis or {}).get("buckets_1s") or []]
     sent, received, echoes, short = _counts(ledger, buckets, families)
 
-    if not any(short.values()):
+    # A count deficit is not the only kind of silence. A client that stops sending for 5 s sends
+    # everything it sent -- totals match exactly -- and the silence is visible only in TIME. So the
+    # timeline is compared second by second, which is what separates "the path swallowed packets"
+    # from "we stopped talking".
+    client_silent, server_silent = _timeline_holes(ledger, buckets, families)
+
+    if not any(short.values()) and not client_silent and not server_silent:
         return {
             "cell_id": cell_id,
             "attributed": False,
@@ -97,10 +103,17 @@ def analyze_cell_evidence(
     # calling that `path` would blame the network for our own silence -- the exact error the gate is
     # built to catch. The hole is detectable: sends are paced, so a gap in send timestamps means the
     # client was not sending.
+    # A ledger that never recorded its closure cannot support a path claim: the sender may have died
+    # mid-window, and an unclosed ledger proves nothing either way.
+    unclosed = not ledger.get("closed", False)
     covers, hole_ms = _ledger_coverage(ledger)
+    # A hole in our own send timeline is decisive: the client was not transmitting, so the silence
+    # is ours regardless of what the totals say.
+    if client_silent:
+        covers = False
     ledger_evidence = LedgerEvidence(
-        status="missing" if missing_ledger else "complete",
-        covers_missing_range=(not missing_ledger) and covers,
+        status="missing" if missing_ledger else ("unclosed" if unclosed else "complete"),
+        covers_missing_range=(not missing_ledger) and (not unclosed) and covers,
         heartbeat_continued=True,
     )
     path = PathEvidence(
@@ -161,6 +174,11 @@ def analyze_cell_evidence(
             "late_by_buffer": detail["late_by_buffer"],
             "notes": detail["notes"],
         }
+    payload["timeline"] = {
+        "client_silent_seconds": client_silent,
+        "server_silent_seconds": server_silent,
+        "note": "seconds are aligned by elapsed time on each side, not by wall clock",
+    }
     if hole_ms:
         payload["notes"] = list(payload.get("notes") or []) + [
             f"the send ledger has a {hole_ms:.0f} ms hole: the client was not sending for part of "
@@ -205,3 +223,57 @@ def _received_seqs(buckets: list[dict[str, Any]], families: list[str]) -> list[i
         if b.get("direction", "up") == "up" and str(b.get("family")) in families
     )
     return list(range(1, total + 1))
+
+
+def _timeline_holes(
+    ledger: dict[str, Any], buckets: list[dict[str, Any]], families: list[str]
+) -> tuple[int, int]:
+    """Count seconds where the client was silent, and where the server was silent despite sends.
+
+    Alignment is by elapsed time on each side -- first send, first bucket -- because the two machines
+    are different clocks and a sub-second offset would otherwise move packets across a boundary and
+    invent a hole. Boundary seconds are excluded for the same reason.
+    """
+    sends_by_family: dict[str, dict[int, int]] = {}
+    for family in families:
+        stamps = sorted(
+            int(s["mono_ns"]) for s in ledger.get("sends") or []
+            if str(s["family"]) == family and s.get("mono_ns") is not None
+        )
+        if not stamps:
+            continue
+        origin = stamps[0]
+        per_second: dict[int, int] = {}
+        for stamp in stamps:
+            second = (stamp - origin) // 1_000_000_000
+            per_second[second] = per_second.get(second, 0) + 1
+        sends_by_family[family] = per_second
+
+    received_by_family: dict[str, dict[int, int]] = {}
+    for family in families:
+        rows = [
+            b for b in buckets
+            if str(b.get("family")) == family and b.get("direction", "up") == "up"
+        ]
+        if not rows:
+            continue
+        origin = min(int(b["bucket_ts"]) for b in rows)
+        per_second = {}
+        for bucket in rows:
+            second = int(bucket["bucket_ts"]) - origin
+            per_second[second] = per_second.get(second, 0) + int(bucket.get("rx") or 0)
+        received_by_family[family] = per_second
+
+    client_silent = 0
+    server_silent = 0
+    for family, sends in sends_by_family.items():
+        received = received_by_family.get(family, {})
+        span = range(1, max(sends) if sends else 0)  # interior seconds only
+        for second in span:
+            sent_here = sends.get(second, 0)
+            got_here = received.get(second, 0)
+            if sent_here == 0 and got_here == 0:
+                client_silent += 1
+            elif sent_here > 0 and got_here == 0:
+                server_silent += 1
+    return client_silent, server_silent

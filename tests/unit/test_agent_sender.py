@@ -111,3 +111,20 @@ def test_the_composed_payload_does_not_use_the_word_loss() -> None:
     assert "loss" not in __import__("json").dumps(payload).lower()
     assert payload["arrival"]["not_arrived"] == 40
     assert payload["arrival"]["basis"] == "ledger"
+
+
+def test_each_run_gets_its_own_ledger_file(tmp_path) -> None:
+    """Appending across runs made a 25 s run report a 184 s hole between two sessions."""
+    path = tmp_path / "send.jsonl"
+    path.write_text('{"t": "send", "mono_ns": 1}\n')  # a previous run
+
+    e = engine(tmp_path)
+    e.start()
+    try:
+        assert path.exists(), "the current run writes a fresh file"
+        assert not path.read_text().startswith('{"t": "send", "mono_ns": 1}'), (
+            "the previous run's records must not be mixed into this run"
+        )
+        assert list(tmp_path.glob("send.jsonl.*.prev")), "the previous run is kept as evidence"
+    finally:
+        e.stop()

@@ -107,6 +107,35 @@ def cmd_run(args: argparse.Namespace) -> int:
     )
     run = agent.run(modes=_modes_from(args), duration_s=args.duration)
 
+    # Post-run: compose a verdict from the evidence, using the same pipeline as the matrix. Without
+    # this the agent reports that it ran, which is not the same as reporting what happened.
+    if run.final.session_id is not None:
+        try:
+            import time as _time
+
+            from client.connectiondoctor_agent.analysis import analyse_run
+            from tools.matrix.analyze import load_ledger
+
+            # The writer flushes on an interval, so the final second's bucket may not be committed
+            # yet. Reading immediately produced a small deficit that the ladder correctly called
+            # `path` -- a verdict manufactured by our own flush timing.
+            _time.sleep(1.5)
+            analysis = SessionClient(args.server, token).session_analysis(run.final.session_id)
+            result = analyse_run(
+                ledger=load_ledger(args.ledger),
+                server_analysis=analysis,
+                families=config.families,
+            )
+            run.final.verdict = result.verdict_text
+            run.final.provisional = result.provisional
+            run.final.notes = list(run.final.notes) + list(result.notes)
+            agent.publish(run.final)
+        except Exception as exc:
+            run.final.notes = list(run.final.notes) + [
+                f"the run finished but its evidence could not be analysed: {type(exc).__name__}: {exc}"
+            ]
+            agent.publish(run.final)
+
     _emit(f"state: {run.final.state}")
     if run.final.verdict:
         _emit(f"verdict: {run.final.verdict}")

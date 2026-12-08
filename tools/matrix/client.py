@@ -110,6 +110,13 @@ class Ledger:
 
     def close(self) -> None:
         if self._fh is not None:
+            # A closing marker is what distinguishes "finished" from "was killed". Without it, an
+            # abrupt death and a clean stop produce identical files, and the ladder cannot tell
+            # `insufficient-attribution` from `path`.
+            try:
+                self.write({"t": "close", "mono_ns": time.monotonic_ns(), "lines": self.lines})
+            except Exception:
+                pass
             self._fh.flush()
             os.fsync(self._fh.fileno())
             self._fh.close()
@@ -236,6 +243,14 @@ class MatrixClient:
         # assignment is benign: a stale read can only make detection more conservative.
         self._last_activity = self.clock()
         self.stalls = 0
+        # Suppression window for the gate: send nothing while `clock() < suppress_until`, but keep
+        # the process alive and the ledger open. That produces a HOLE IN THE LEDGER, which must read
+        # as `client-send-stall` downstream -- distinct from a killed sender, which leaves the ledger
+        # unclosed and must read as `insufficient-attribution`.
+        self.suppress_until: float | None = None
+        # Optional start. Without it a suppression beginning at t=0 leaves no *interior* hole, so a
+        # timeline comparison cannot see it -- the gap has to sit between two stretches of sending.
+        self.suppress_from: float | None = None
 
     # -- setup -----------------------------------------------------------------
     def bind(self, families: Iterable[str]) -> None:
@@ -376,6 +391,22 @@ class MatrixClient:
             now = self.clock()
             if now >= deadline:
                 return
+            suppressed = (
+                self.suppress_until is not None
+                and now < self.suppress_until
+                and (self.suppress_from is None or now >= self.suppress_from)
+            )
+            if suppressed:
+                # Deliberate silence: no send, no ledger record, no stall claim.
+                #
+                # `next_at` is re-anchored, NOT left behind. Leaving it meant the pacer "caught up"
+                # on resume and repaid every skipped slot at once -- a 300-packet burst after a 5 s
+                # suppression, which would pollute the measurement the suppression exists to
+                # instrument. A pause is a pause; the schedule restarts, it does not back-fill.
+                last_tick = now
+                next_at = now + interval
+                self.sleeper(min(interval, max(0.01, self.suppress_until - now)))
+                continue
             gap = now - last_tick
             if gap > self.stall_threshold_s:
                 # We were not scheduled. That is our failure, recorded as ours.

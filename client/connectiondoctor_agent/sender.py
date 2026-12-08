@@ -18,7 +18,10 @@ downstream, and it is deliberately different from killing the sender, which must
 
 from __future__ import annotations
 
+import os
+import threading
 import time
+from pathlib import Path
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -57,9 +60,13 @@ class SenderEngine:
         self.clock = clock
         self.sleeper = sleeper
         self.started_at: float | None = None
+        # Long enough to outlive any planned session; stop() is what ends it.
+        self._run_seconds: float = 24 * 3600.0
+        self.suppressed_from: float | None = None
         self.suppressed_until: float | None = None
         self._ledger: Ledger | None = None
         self._clients: dict[str, MatrixClient] = {}
+        self._threads: list[threading.Thread] = []
         self._streams = self._plan(streams)
 
     def _plan(self, issued: list[dict[str, Any]]) -> list[StreamSpec]:
@@ -86,12 +93,20 @@ class SenderEngine:
 
     # -- lifecycle -------------------------------------------------------------
     def start(self) -> None:
+        # One ledger file per run. Appending across runs made a 25 s run report a 184 s hole,
+        # because the "hole" spanned the gap between two sessions. The previous file is kept as
+        # `.prev` rather than deleted: it is evidence, just not evidence about this run.
+        path = Path(self.config.ledger_path)
+        if path.exists():
+            os.replace(path, path.with_suffix(path.suffix + f".{int(time.time())}.prev"))
         self._ledger = Ledger(self.config.ledger_path, flush_every=100)
         self._ledger.__enter__()
         self.started_at = self.clock()
         if self.config.demo_drop_s:
-            # Suppression starts after a short warm-up so the run has evidence before the gap.
-            self.suppressed_until = self.started_at + 2.0 + self.config.demo_drop_s
+            # Warm-up first, then the gap, then resume: the silence must sit BETWEEN two stretches
+            # of sending, or a timeline comparison cannot see it at all.
+            self.suppressed_from = self.started_at + 2.0
+            self.suppressed_until = self.suppressed_from + self.config.demo_drop_s
         for family in self.config.families:
             port = self.config.port_v4 if family == "v4" else self.config.port_v6
             client = MatrixClient(
@@ -105,16 +120,26 @@ class SenderEngine:
             )
             client.session_id = self.session_id
             client.bind((family,))
+            if self.suppressed_until is not None:
+                client.suppress_until = self.suppressed_until
+                client.suppress_from = self.suppressed_from
             self._clients[family] = client
 
-    def send_for(self, seconds: float) -> None:
-        """Send for a bounded period, honouring any suppression window."""
-        for client in self._clients.values():
-            client.run(seconds)
+        # Sending happens in threads, because the supervisor owns the 1 Hz state loop. The threads
+        # run until stop() closes the clients; `client.run` returns when its stop flag is set.
+        for family, client in self._clients.items():
+            thread = threading.Thread(
+                target=client.run, args=(self._run_seconds,), name=f"send-{family}", daemon=True
+            )
+            thread.start()
+            self._threads.append(thread)
 
     def stop(self) -> None:
         for client in self._clients.values():
-            client.close()
+            client.close()  # sets the client's stop flag, so its run() returns
+        for thread in self._threads:
+            thread.join(timeout=5.0)
+        self._threads.clear()
         self._clients.clear()
         if self._ledger is not None:
             self._ledger.__exit__(None, None, None)

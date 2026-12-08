@@ -159,6 +159,13 @@ class SessionClient:
                            detail="waiting for an operator to approve")
         return classify_refusal(status, payload)
 
+    def session_analysis(self, session_id: int) -> dict[str, Any]:
+        """Read back this session's own evidence (device route: own session only)."""
+        status, payload = self._request("GET", f"/api/sessions/{session_id}/analysis")
+        if status != 200:
+            raise SessionError(f"analysis unavailable: {status}", status=status)
+        return payload
+
     # -- waiting ---------------------------------------------------------------
     def await_decision(self, pending: Pending, *, deadline_s: float | None = None) -> Outcome:
         """Poll until the request is decided, or until it expires.

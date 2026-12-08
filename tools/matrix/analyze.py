@@ -33,6 +33,7 @@ def load_ledger(path: str) -> dict[str, Any]:
     stalls: list[dict[str, Any]] = []
     channels: list[dict[str, Any]] = []
     meta: dict[str, Any] = {}
+    closed = False
     if not os.path.exists(path):
         return {"sends": sends, "echoes": echoes, "stalls": stalls, "channels": channels,
                 "meta": meta, "missing": True}
@@ -56,8 +57,10 @@ def load_ledger(path: str) -> dict[str, Any]:
                 channels.append(record)
             elif kind == "start":
                 meta = record
+            elif kind == "close":
+                closed = True
     return {"sends": sends, "echoes": echoes, "stalls": stalls, "channels": channels,
-            "meta": meta, "missing": False}
+            "meta": meta, "missing": False, "closed": closed}
 
 
 def per_second(sends: Iterable[dict[str, Any]]) -> dict[tuple[str, int], dict[int, int]]:
