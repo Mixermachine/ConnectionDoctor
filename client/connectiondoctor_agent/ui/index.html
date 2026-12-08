@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ConnectionDoctor</title>
+<link rel="stylesheet" href="/app.css">
+<link rel="icon" href="/icons.svg" type="image/svg+xml">
+</head>
+<body>
+<main>
+  <header>
+    <p class="eyebrow">ConnectionDoctor</p>
+    <h1 id="state" class="state">STARTING</h1>
+    <p id="state-note" class="lede">Reading the agent's state file.</p>
+  </header>
+
+  <section class="verdict" id="verdict-block" hidden>
+    <h2>Verdict</h2>
+    <pre id="verdict" class="mono"></pre>
+    <p id="provisional" class="footnote" hidden>provisional: this may correct itself after reconciliation.</p>
+  </section>
+
+  <section>
+    <h2>Evidence</h2>
+    <table class="layers">
+      <thead>
+        <tr><th scope="col">layer</th><th scope="col">state</th><th scope="col">age</th><th scope="col">detail</th></tr>
+      </thead>
+      <tbody id="layers">
+        <tr><td colspan="4" class="muted">no layers reported yet</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>Run</h2>
+    <dl class="facts">
+      <div><dt>device</dt><dd id="label" class="mono">unknown</dd></div>
+      <div><dt>server</dt><dd id="server" class="mono">unknown</dd></div>
+      <div><dt>session</dt><dd id="session" class="mono">none</dd></div>
+      <div><dt>updated</dt><dd id="updated" class="mono">never</dd></div>
+      <div><dt>timer floor</dt><dd id="floor" class="mono">not measured</dd></div>
+    </dl>
+  </section>
+
+  <section id="notes-block" hidden>
+    <h2>Notes</h2>
+    <ul id="notes" class="notes"></ul>
+  </section>
+
+  <footer>
+    <p>
+      This page renders <span class="mono">state.json</span> and nothing else. It cannot start, stop or
+      change a measurement, and it holds no credential.
+    </p>
+    <p class="muted">
+      Measurements from this machine are <strong>Wi-Fi plus path</strong> unless the interface says
+      otherwise: the client vantage point is a laptop on WLAN, so no reading here can attribute a
+      stall to the WAN alone.
+    </p>
+  </footer>
+</main>
+<script src="/app.js"></script>
+</body>
+</html>

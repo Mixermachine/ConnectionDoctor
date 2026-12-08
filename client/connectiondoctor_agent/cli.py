@@ -161,6 +161,26 @@ def cmd_run(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def cmd_ui(args: argparse.Namespace) -> int:
+    from client.connectiondoctor_agent.ui_server import serve, url_for
+
+    server = serve(args.state, port=args.ui_port)
+    url = url_for(server)
+    _emit(f"UI on {url} (loopback only; Ctrl-C to stop)")
+    if args.open:
+        import webbrowser
+
+        webbrowser.open(url)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        _emit("")
+        _emit("stopped")
+    finally:
+        server.server_close()
+    return EXIT_OK
+
+
 def cmd_calibrate(args: argparse.Namespace) -> int:
     from client.connectiondoctor_agent.calibrate import calibrate
 
@@ -228,6 +248,12 @@ def build_parser() -> argparse.ArgumentParser:
     cal_p = sub.add_parser("calibrate", help="measure this machine's timing floor")
     cal_p.add_argument("--json", action="store_true")
     cal_p.set_defaults(func=cmd_calibrate)
+
+    ui_p = sub.add_parser("ui", help="serve the local UI (loopback only)")
+    ui_p.add_argument("--state", default="state.json")
+    ui_p.add_argument("--ui-port", type=int, default=8765)
+    ui_p.add_argument("--open", action="store_true", help="open the default browser")
+    ui_p.set_defaults(func=cmd_ui)
 
     status_p = sub.add_parser("status", help="print the last state")
     status_p.add_argument("--state", default="state.json")

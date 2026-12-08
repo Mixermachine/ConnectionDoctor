@@ -1,0 +1,47 @@
+/* Deliberately plain: system fonts, no CDN, no build step. This page must render while the
+   network is broken, which is exactly when a webfont request would fail. */
+:root {
+  --bg: #0e1113;
+  --surface: #16191c;
+  --line: #262b30;
+  --text: #e6e8ea;
+  --muted: #98a1a9;
+  --ok: #4f9d69;
+  --warn: #c9a227;
+  --bad: #c4553b;
+  --idle: #6b7480;
+  --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--text); }
+body { font: 15px/1.55 var(--sans); }
+main { max-width: 46rem; margin: 0 auto; padding: 3rem 1.5rem 4rem; }
+.eyebrow { margin: 0 0 .35rem; font-size: .78rem; letter-spacing: .09em; text-transform: uppercase; color: var(--muted); }
+h1.state { margin: 0; font-size: clamp(2.4rem, 7vw, 3.6rem); letter-spacing: -.02em; line-height: 1.05; }
+h1.state[data-kind="ok"] { color: var(--ok); }
+h1.state[data-kind="warn"] { color: var(--warn); }
+h1.state[data-kind="bad"] { color: var(--bad); }
+h1.state[data-kind="idle"] { color: var(--idle); }
+.lede { margin: .6rem 0 0; color: var(--muted); max-width: 34rem; }
+section { margin-top: 2.4rem; padding-top: 1.4rem; border-top: 1px solid var(--line); }
+h2 { margin: 0 0 .8rem; font-size: .78rem; letter-spacing: .09em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+.mono, pre, code { font-family: var(--mono); font-size: .92em; }
+pre { margin: 0; padding: .85rem 1rem; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; overflow-x: auto; white-space: pre-wrap; }
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; padding: .5rem .6rem; border-bottom: 1px solid var(--line); font-size: .92rem; }
+th { color: var(--muted); font-weight: 600; font-size: .78rem; letter-spacing: .05em; text-transform: uppercase; }
+td.mono { font-family: var(--mono); }
+.muted { color: var(--muted); }
+.facts { display: grid; gap: .55rem; margin: 0; }
+.facts > div { display: grid; grid-template-columns: 9rem 1fr; gap: .8rem; align-items: baseline; }
+dt { color: var(--muted); font-size: .85rem; }
+dd { margin: 0; overflow-wrap: anywhere; }
+.notes { margin: 0; padding-left: 1.1rem; color: var(--text); }
+.notes li { margin: .35rem 0; }
+.footnote { margin: .6rem 0 0; color: var(--muted); font-size: .85rem; font-style: italic; }
+footer { margin-top: 3rem; padding-top: 1.4rem; border-top: 1px solid var(--line); color: var(--muted); font-size: .88rem; }
+footer p { margin: .4rem 0; }
+@media (prefers-reduced-motion: no-preference) {
+  h1.state { transition: color .25s ease; }
+}

@@ -52,6 +52,21 @@ A fifth was found while adding the second gate case: **the ledger had no closing
 killed sender and a clean stop produced identical files. It now records `{"t":"close"}`, and an
 unclosed ledger cannot support a path claim.
 
+## The local UI
+
+`connectiondoctor-agent ui --state state.json --ui-port 8765` serves the page at
+`http://127.0.0.1:8765/`. It renders `state.json` and nothing else, and refuses three things on
+purpose:
+
+- **a non-loopback bind** (checked at startup, not warned about) -- the page shows a device's
+  diagnostic state and must never be reachable from the network;
+- **any file outside its own directory** (traversal returns 404);
+- **any external dependency** -- no CDN, no webfont, `default-src 'self'`, because a page that cannot
+  load when the network is broken is useless exactly when it is needed.
+
+Verified: `index 200`, `app.css 200`, `app.js 200`, `../credentials.py 404`, and the CSP header
+present on every response.
+
 ## What this does not prove
 
 - Nothing about the internet path. That needs the real server and a real grant.
