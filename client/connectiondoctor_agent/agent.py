@@ -160,6 +160,9 @@ class Agent:
             self.publish()
 
             started = self.clock()
+            last_echoes = 0
+            silent_ticks = 0
+            silence_reported = False
             while True:
                 elapsed = self.clock() - started
                 if elapsed >= issued.duration_s:
@@ -171,12 +174,45 @@ class Agent:
                 self.state.layers = [
                     Layer("session", "active", elapsed, f"{issued.duration_s}s"),
                 ]
+
+                # A live OBSERVATION, never a verdict: we are sending and no reply has come back.
+                # It stays `OK` on purpose. The cause could be the path, our own echo path, a server
+                # throttle, or a client that stopped reading, and none of those can be told apart
+                # from here. The note says what was seen and that attribution is pending.
+                echoes = _total_echoes(stats)
+                sent_now = _total_sent(stats)
+                if echoes > last_echoes:
+                    last_echoes = echoes
+                    silent_ticks = 0
+                elif sent_now > 0 and _echo_requested(issued):
+                    silent_ticks += 1
+                if silent_ticks >= LIVE_SILENCE_TICKS:
+                    seconds = round(silent_ticks * self.config.state_interval_s)
+                    stats["downlink_silence_s"] = seconds
+                    self.state.notes = [
+                        f"no echo has returned for {seconds} s while sending: the downlink is "
+                        "unobserved in that window",
+                        "attribution pending: this is an observation, not a finding about the path",
+                    ]
+                    silence_reported = True
+                elif silent_ticks == 0 and silence_reported:
+                    # Replies are back. The note must go, or it trains the reader to ignore it.
+                    self.state.notes = [
+                        note for note in self.state.notes
+                        if "no echo has returned" not in note and "attribution pending" not in note
+                    ]
+                    silence_reported = False
                 self.publish()
 
             sender.stop()
             self.state.state = "STOPPED"
             self.state.updated_epoch = self.wall()
-            self.state.notes = ["the session reached its planned duration"]
+            # Keep what was observed during the run. Replacing the notes here deleted the only record
+            # of a downlink silence at the moment the run ended -- which is exactly when someone
+            # reads the state file.
+            self.state.notes = list(self.state.notes) + [
+                "the session reached its planned duration"
+            ]
             self.publish()
             return AgentRun(final=self.state, ticks=ticks, outcome="STOPPED",
                             sender_stats=sender.stats())
@@ -192,3 +228,34 @@ class Agent:
                 f"the measurement sender failed: {type(exc).__name__}: {exc}",
                 note="a sender failure means the evidence is incomplete; it is not a path finding",
             )
+
+
+LIVE_SILENCE_TICKS = 5
+"""Consecutive ticks with sends going out and no reply coming back.
+
+Five, because a single tick can miss a reply that is still in flight, and a note that fires on one
+slow second would train the reader to ignore it.
+"""
+
+
+def _total_echoes(stats: dict[str, Any]) -> int:
+    families = stats.get("families") or {}
+    return sum(int((info or {}).get("echoes") or 0) for info in families.values())
+
+
+def _total_sent(stats: dict[str, Any]) -> int:
+    families = stats.get("families") or {}
+    return sum(int((info or {}).get("sent") or 0) for info in families.values())
+
+
+def _echo_requested(issued: Any) -> bool:
+    """Whether any issued stream asked for replies.
+
+    Without this the note would fire on a session that never requested echo, which is not a silence
+    at all -- it is a configuration.
+    """
+    for stream in getattr(issued, "streams", ()) or ():
+        policy = stream.get("echo_policy") if isinstance(stream, dict) else None
+        if policy and str(policy) != "none":
+            return True
+    return False

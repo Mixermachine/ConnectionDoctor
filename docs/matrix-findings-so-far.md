@@ -250,5 +250,25 @@ What a live state may and may not say, before anyone implements it:
   attribution is pending — otherwise the UI would display exactly the overstatement this project
   exists to prevent.
 
-Recorded rather than half-implemented: a live state without that distinction would be worse than the
-honest `OK`, because it would look like a finding.
+**Addressed without changing the state.** During a run the agent now counts consecutive ticks with
+sends going out and no reply coming back; after five (so a single slow second cannot fire it) it
+publishes `downlink_silence_s` as a counter and two notes: what was seen, and that attribution is
+pending. The state stays `OK` and `is_network_finding` stays false, because the cause could be the
+path, our own echo path, a server throttle, or a client that stopped reading.
+
+Verified through the real agent against a real server with echo suppressed:
+
+```
+state: STOPPED | is_network_finding: False
+downlink_silence_s: 12
+  note: no echo has returned for 12 s while sending: the downlink is unobserved in that window
+  note: attribution pending: this is an observation, not a finding about the path
+```
+
+and the analyser's own verdict for the same run agrees: `unobserved leg(s): down -- this verdict says
+nothing about which direction failed`.
+
+Two details that had to be right: the note clears when replies resume (a note that never clears trains
+the reader to ignore it), and it never fires for a session that did not ask for echo, because "no
+replies expected" is a configuration, not a silence. Also fixed: the stop handler replaced the notes,
+deleting the observation at the moment the run ended — exactly when someone reads the file.

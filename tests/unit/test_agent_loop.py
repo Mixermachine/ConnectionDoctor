@@ -169,3 +169,86 @@ def test_the_verdict_file_is_written_alongside_the_state(tmp_path) -> None:
     assert "ConnectionDoctor" in text
     assert "STOPPED" in text
     text.encode("ascii")
+
+
+# ---------------------------------------------------------------------------------------
+# A live observation of downlink silence -- not a verdict
+# ---------------------------------------------------------------------------------------
+
+
+class EchoSilentSender:
+    """Sends, and receives no replies. Configurable so the note can be seen to clear."""
+
+    def __init__(self) -> None:
+        self.echoes = 0
+        self.sent = 0
+
+    def start(self) -> None:
+        pass
+
+    def stop(self) -> None:
+        pass
+
+    def stats(self) -> dict:
+        self.sent += 50
+        return {"families": {"v4": {"sent": self.sent, "echoes": self.echoes}}}
+
+
+ISSUED_ECHO = Issued(
+    session_id=5, key=b"k" * 32, duration_s=12, families=("v4",),
+    streams=[{"stream_id": 1, "name": "audio", "echo_policy": "all"}],
+)
+
+
+def test_silent_downlink_is_reported_as_an_observation_not_a_finding(tmp_path) -> None:
+    """F19: the state must stay OK. `DEGRADED` would claim a network finding we cannot support."""
+    sender = EchoSilentSender()
+    agent, _, clock, config = build(tmp_path, Outcome("issued", issued=ISSUED_ECHO),
+                                     sender=sender)
+    agent.run(modes=[{"name": "audio"}], duration_s=12)
+
+    state = state_of(config)
+    assert state["state"] == "OK" or state["state"] == "STOPPED"
+    assert state["is_network_finding"] is False
+    assert state["counters"].get("downlink_silence_s") == 12, (
+        "the observation must be a number the reader can check"
+    )
+    notes = " ".join(state["notes"])
+    assert "no echo has returned" in notes
+    assert "attribution pending" in notes
+    assert "loss" not in notes.lower()
+
+
+def test_the_observation_clears_when_replies_resume(tmp_path) -> None:
+    """A note that never clears trains the reader to ignore it."""
+    sender = EchoSilentSender()
+    agent, _, clock, config = build(tmp_path, Outcome("issued", issued=ISSUED_ECHO),
+                                     sender=sender)
+    # Six ticks of silence, then replies start arriving.
+    original_stats = sender.stats
+    calls = {"n": 0}
+
+    def stats() -> dict:
+        calls["n"] += 1
+        if calls["n"] > 6:
+            sender.echoes += 50
+        return original_stats()
+
+    sender.stats = stats  # type: ignore[assignment]
+    agent.run(modes=[{"name": "audio"}], duration_s=12)
+    state = state_of(config)
+    assert "no echo has returned" not in " ".join(state["notes"])
+
+
+def test_a_session_that_never_asked_for_echo_is_not_called_silent(tmp_path) -> None:
+    """No replies expected is a configuration, not a silence."""
+    sender = EchoSilentSender()
+    issued = Issued(
+        session_id=5, key=b"k" * 32, duration_s=12, families=("v4",),
+        streams=[{"stream_id": 1, "name": "audio", "echo_policy": "none"}],
+    )
+    agent, _, clock, config = build(tmp_path, Outcome("issued", issued=issued), sender=sender)
+    agent.run(modes=[{"name": "audio"}], duration_s=12)
+    state = state_of(config)
+    assert "no echo has returned" not in " ".join(state["notes"])
+    assert "downlink_silence_s" not in (state.get("counters") or {})
