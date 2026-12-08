@@ -94,6 +94,14 @@
     }
     text("state-note", EXPLAIN[name] || "The agent reported a state this page does not know.");
 
+    // One atomic announcement per state TRANSITION, not a changing number every second: a screen
+    // reader reading "1, 2, 3..." once a second is unusable, and the counter is available on demand.
+    var live = document.getElementById("live-status");
+    if (live && live.getAttribute("data-announced") !== name) {
+      live.setAttribute("data-announced", name);
+      live.textContent = "State: " + name + ". " + (EXPLAIN[name] || "");
+    }
+
     var verdictBlock = document.getElementById("verdict-block");
     if (state.verdict) {
       text("verdict", state.verdict);

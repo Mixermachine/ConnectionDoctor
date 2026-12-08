@@ -45,6 +45,9 @@ jobs:
         # way, so the check runs on every push.
         run: python -m tools.contrast
 
+      - name: UI keyboard and screen-reader structure
+        run: python -m tools.a11y_static
+
       - name: UI snapshots match the renderer
         # The five screens are committed as the renderer's own output. If the renderer changes and the
         # snapshots are not regenerated, the committed review artefact stops describing the page.

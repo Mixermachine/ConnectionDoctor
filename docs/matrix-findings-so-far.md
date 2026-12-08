@@ -272,3 +272,21 @@ Two details that had to be right: the note clears when replies resume (a note th
 the reader to ignore it), and it never fires for a session that did not ask for echo, because "no
 replies expected" is a configuration, not a silence. Also fixed: the stop handler replaced the notes,
 deleting the observation at the moment the run ended — exactly when someone reads the file.
+
+## F20 — the UI had no focus styles, no live region, and no interactive controls at all
+
+Measured on the shipped assets: `index.html` contained no `button`, no `input`, no `role=` and no
+`aria-live`; `app.css` had no `:focus-visible` rule anywhere. The page rendered state and was readable,
+but a keyboard user had no focus cue and a screen reader was told nothing when the state changed.
+
+Added: a skip link, one `role="status"` region that is `aria-live="polite"` and `aria-atomic="true"`
+and fires only on a state **transition** (a region that speaks every second is worse than none), a
+`:focus-visible` outline that is never removed without a replacement, and the announcement text is the
+state word plus its explanation, not a changing number.
+
+`tools/a11y_static.py` enforces ten of these structurally and runs in CI. It states its own limit in its
+output: it cannot verify how a focus ring looks or how a screen reader sounds, and it does not claim to.
+
+**Still missing against the plan's Phase 3b gate:** the streaming chart, and therefore the
+keyboard-operable pause/resume/zoom/reset controls that act on it. That is a real feature gap, recorded
+here rather than approximated by wiring controls to nothing.

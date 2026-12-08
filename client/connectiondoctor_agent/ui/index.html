@@ -8,8 +8,12 @@
 <link rel="icon" href="/icons.svg" type="image/svg+xml">
 </head>
 <body>
+<a class="skip" href="#main">Skip to the state</a>
 <!-- no-js-summary -->
-<main>
+<div id="live-status" role="status" aria-live="polite" aria-atomic="true" class="visually-hidden">
+  Loading the agent's state.
+</div>
+<main id="main">
   <header>
     <p class="eyebrow">ConnectionDoctor</p>
     <h1 id="state" class="state">STARTING</h1>
