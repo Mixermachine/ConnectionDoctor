@@ -60,3 +60,33 @@ server: echo_tx 4320, echo_throttled 0, echo_tx_dropped 0, echo_suppressed 0
 
 This is the second time a measurement has been corrupted by a ceiling described as something it was
 not; both were found only because a cell was run rather than reasoned about.
+
+## Second dry run — after the analyser fixes, with a replay of every stored cell
+
+Run on 2026-12-08 against a loopback server (`CD_ADMIT_ALL=1`, build `full0001`), 10 s per cell and
+120 s for the three rate cells. **31 cells ran; 28 valid; the three `iso-tls-*` failed correctly**
+(no TLS listener on loopback).
+
+The point of this run was not the cells, it was the replay: with the server stopped, every stored cell
+was re-analysed from its own persisted `server_analysis` and ledger, and the fresh result compared
+against the stored one.
+
+```
+replay: 21 agree, 0 disagree
+cells attributing anything on loopback: none
+```
+
+10 cells could not be replayed at the top level, and the reasons differ:
+
+| Cells | Why | Verdict |
+|---|---|---|
+| `iso-control-*` (3) | `control` has no ingest route; the substitute is an HTTPS probe with no ledger (F2) | by design |
+| `iso-tls-*` (3) | TLS handshake probe, no session | by design |
+| `par-*` (4) | a parallel cell is a container of lane runs; the ledgers live in `analysis.lanes[i]` | verified separately |
+
+The parallel lanes were replayed by hand and agree (`par-2-split-lane0`: stored `attributed: False`,
+fresh `attributed: False`, `not_arrived 0` both). So the evidence is intact; the top-level cell simply
+does not own it. Worth knowing before the real run: **a parallel cell is re-checked lane by lane.**
+
+This is the strongest statement available without the line: on a link that delivered everything, the
+analyser now attributes nothing, and its stored verdicts survive re-analysis.

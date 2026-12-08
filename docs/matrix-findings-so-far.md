@@ -74,3 +74,52 @@ wrong.
 
 Fixed by the same shape check. Counter: `unknown_stream`. Both are now pinned by tests that assert
 the *absence* of the side effect, not just the presence of the counter.
+
+## F8 — the echo ceiling was documented per family, implemented per process
+
+`echo_max_hz` says "replies per second per family". The sender held **one** token bucket, so two
+families at 180 Hz (360 replies/s) were cut to 200/s combined and v4 received ~60% of its echoes.
+
+The consequence is not a slow echo path, it is a false finding: the analyser sees missing echoes and
+would report downlink silence that we caused. Caught only because `iso-video-dual` was run and its
+return ratio was not 1.0 on a loopback link.
+
+Fixed with one bucket per family, plus `echo_throttled` so the throttle can never again be silent, and
+a consumer in `compose`: any throttle or drop makes the downlink **unobserved**, never silent, and the
+`down` leg says so too.
+
+## F9 — a partial final second was counted as non-arrival
+
+The server flushes one-second buckets; the analysis is fetched mid-second, so the final bucket holds a
+fraction of its packets. Comparing a whole run's sends against it produced **15–16% "not arrived" on
+loopback**, where nothing was missing.
+
+Arrival is now compared only over whole seconds the server finished, and sends outside that window are
+reported as **excluded** — not observed missing, simply never looked for. The window rule is the same
+as the analyser's boundary rule: never carve a window shorter than three seconds.
+
+## F10 — the arrival figure and the per-family "short" test disagreed
+
+One payload reported `not_arrived: 0` and `axis_a: path` at the same time. The arrival comparison used
+the completed window; the per-family shortfall test used raw totals. Two answers to one question.
+
+Both now come from one windowed count, so the verdict cannot contradict its own evidence.
+
+## F11 — a fixed 250 ms hole threshold made a 1 Hz cadence look like a stop
+
+`_ledger_coverage` used a constant 250 ms. Every interval of a soak cell is 1000 ms, so a clean soak
+run was reported as `client-send-stall` — our own configured cadence described as the client not
+sending.
+
+The threshold now scales with the cell's own median spacing (3×, never below 250 ms). This is the
+third place the same mistake appeared: the stall watchdog (F5) and the clock module's cadence check
+needed the identical fix. **A threshold that does not know the cadence will always be wrong for some
+mode.**
+
+## F12 — stored results dropped the evidence they were derived from
+
+`CellRun.as_dict()` persisted the analysis but not `server_analysis`, so a stored cell could not be
+re-analysed and a disputed figure could not be re-checked. F9, F10 and F11 were all found by replaying
+one stored cell; none of them would have been found by reading the code or by trusting a green run.
+
+The rule that follows: **a result must carry the evidence, not only the conclusion.**
