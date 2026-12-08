@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 import time
 
 import pytest
@@ -305,3 +306,48 @@ def test_a_late_sample_adds_to_a_bucket_instead_of_replacing_it(db_path: str) ->
         assert row["rx"] == 50, "a late sample arrived and was added, not substituted"
     finally:
         conn.close()
+
+
+def test_flush_waits_for_the_commit_not_the_dequeue(db_path: str, monkeypatch) -> None:
+    """The old flush tested `queue.empty()`, but the worker dequeues before it writes. So flush could
+    return True while the last rows were still in flight -- which is how a CI run reported a missing
+    session row that passed three times locally.
+
+    The write is slowed down deliberately: by the time the item has left the queue, the commit is still
+    400 ms away. A flush that watched the queue would return at once; one that waits for the commit
+    does not.
+    """
+    w = Writer(db_path, flush_interval_ms=1)
+    writing = threading.Event()
+    original_apply = Writer._apply
+
+    def slow_apply(self, conn, batch):
+        writing.set()
+        time.sleep(0.4)
+        return original_apply(self, conn, batch)
+
+    monkeypatch.setattr(Writer, "_apply", slow_apply)
+    w.start()
+    try:
+        w.submit(
+            *q_insert_session(
+                session_id=99, client_id=None, device_label="w", modes=["audio"],
+                duration_s=5, byte_budget=1, bytes_estimate=1, remote_addr=None,
+                client_version=None, grant_id=None,
+            )
+        )
+        # The item leaves the queue within milliseconds; the commit is 400 ms behind it.
+        deadline = time.monotonic() + 2.0
+        while w.depth and time.monotonic() < deadline:
+            time.sleep(0.005)
+        assert not w.depth, "the item never left the queue, so the race was not reproduced"
+        assert not writing.wait(0.0) or writing.is_set()
+
+        assert w.flush(timeout=5.0), "flush must return True once the row is committed"
+        repo = Repository(db_path)
+        try:
+            assert repo.session(99) is not None, "flush returned before the row was committed"
+        finally:
+            repo.close()
+    finally:
+        w.stop()

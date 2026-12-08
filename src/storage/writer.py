@@ -23,6 +23,7 @@ log = logging.getLogger("connectiondoctor.storage.writer")
 class _Item:
     sql: str
     params: Sequence[Any]
+    seq: int = 0
 
 
 class Writer:
@@ -48,6 +49,14 @@ class Writer:
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._lock = threading.Lock()
+        # Sequence bookkeeping for flush. `queue.empty()` was the old completion test, and it is not
+        # one: the worker dequeues an item BEFORE committing it, so under load the queue is empty while
+        # the last rows are still in flight. That made `flush()` -- and every test and shutdown path
+        # built on it -- report "everything is written" a moment before it was. Found by a CI failure
+        # (`session is None`) that passed three times locally.
+        self._seq_lock = threading.Lock()
+        self._submitted = 0
+        self._committed = 0
 
         self.written = 0
         self.errors = 0
@@ -81,10 +90,16 @@ class Writer:
     # -- producing -------------------------------------------------------------
     def submit(self, sql: str, params: Sequence[Any] = ()) -> bool:
         """Enqueue a write. Returns False when the queue is full (counted, never blocked)."""
+        with self._seq_lock:
+            self._submitted += 1
+            seq = self._submitted
         try:
-            self._queue.put_nowait(_Item(sql, params))
+            self._queue.put_nowait(_Item(sql, params, seq))
             return True
         except queue.Full:
+            with self._seq_lock:
+                # A dropped row will never be committed, so the sequence must not wait for it.
+                self._committed = max(self._committed, seq)
             self.dropped += 1
             if self._on_drop is not None:
                 try:
@@ -175,8 +190,11 @@ class Writer:
                     pass
                 # One malformed row must not discard the measurements batched with it.
                 self._apply_one_by_one(conn, batch)
+                # Rejected rows are DONE: flush must not wait for a row that will never commit.
+                self._mark_committed(batch)
                 return
             self.written += len(batch)
+            self._mark_committed(batch)
             self.batches += 1
 
     def _apply_one_by_one(self, conn: sqlite3.Connection, batch: list[_Item]) -> None:
@@ -186,6 +204,7 @@ class Writer:
                 conn.execute(item.sql, item.params)
                 conn.execute("COMMIT")
                 self.written += 1
+                self._mark_committed([item])
             except sqlite3.Error as exc:
                 self.errors += 1
                 self.last_error = str(exc)
@@ -194,6 +213,16 @@ class Writer:
                     conn.execute("ROLLBACK")
                 except sqlite3.Error:
                     pass
+                self._mark_committed([item])
+
+    def _mark_committed(self, items: Sequence[_Item]) -> None:
+        """Record that these rows are finished, whether they were stored or rejected."""
+        if not items:
+            return
+        highest = max(item.seq for item in items)
+        with self._seq_lock:
+            if highest > self._committed:
+                self._committed = highest
 
     def stats(self) -> dict[str, int | str | None]:
         return {
@@ -207,10 +236,21 @@ class Writer:
 
     # -- synchronous helpers (tests, shutdown) ---------------------------------
     def flush(self, timeout: float = 10.0) -> bool:
-        """Wait until the queue is empty. Returns False on timeout."""
+        """Wait until every row submitted BEFORE this call has been committed or rejected.
+
+        Not `queue.empty()`: the worker removes an item before it writes it, so an empty queue means
+        "nothing waiting", not "everything stored". Returns False on timeout -- and False is a real
+        signal, so callers that assert on it now assert something true.
+        """
+        with self._seq_lock:
+            target = self._submitted
+            if self._committed >= target:
+                return True
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            if self._queue.empty():
-                return True
-            time.sleep(0.01)
-        return self._queue.empty()
+            with self._seq_lock:
+                if self._committed >= target:
+                    return True
+            time.sleep(0.005)
+        with self._seq_lock:
+            return self._committed >= target
