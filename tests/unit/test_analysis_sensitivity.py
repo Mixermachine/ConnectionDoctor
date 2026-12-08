@@ -1,0 +1,188 @@
+"""Sensitivity: does the analyser DETECT a fault that is really there?
+
+Most of this project's testing has been about specificity -- not inventing a finding. That bias was
+deliberate, because a false accusation about the line is the failure mode the brief names. But an
+instrument that reports nothing is just as wrong, and quieter about it.
+
+So these tests plant a fault in synthetic evidence and require the analyser to find it. Each case is a
+shape the brief says the tool exists to distinguish:
+
+* packets sent, not received, one family only -> a path problem on that family;
+* packets sent, not received, both families -> a path problem, not a family effect;
+* a real silence in time with the totals intact -> still a path finding, because the deficit is in
+  seconds rather than counts;
+* our own drops -> the instrument, never the path.
+
+A failure here means the tool would stay silent during the thing it was built to catch.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from src.analysis.compose import analyze_cell_evidence
+
+BASE_WALL = 1_700_000_000_000_000_000
+BASE_TS = 1_700_000_000
+
+
+def sends(family: str, per_second: int, seconds: int, *, skip: set[int] | None = None) -> list[dict]:
+    """One second of paced sends per entry, with optionally withheld sequence numbers."""
+    out = []
+    seq = 0
+    for second in range(seconds):
+        for i in range(per_second):
+            seq += 1
+            if skip and seq in skip:
+                continue
+            out.append({
+                "family": family,
+                "stream_id": 1,
+                "seq": seq,
+                "mono_ns": second * 1_000_000_000 + i * (1_000_000_000 // per_second),
+                "wall_ns": BASE_WALL + second * 1_000_000_000
+                           + i * (1_000_000_000 // per_second),
+            })
+    return out
+
+
+def buckets(family: str, per_second: int, seconds: int, *, short: dict[int, int] | None = None,
+            **extra) -> list[dict]:
+    """What the server recorded, one row per second. `short` gives the rx count per second."""
+    rows = []
+    for second in range(seconds):
+        rx = (short or {}).get(second, per_second)
+        row = {
+            "bucket_ts": BASE_TS + second,
+            "stream_id": 1,
+            "family": family,
+            "direction": "up",
+            "rx": rx,
+            "expected": per_second,
+            "ring_dropped": 0,
+            "rxq_dropped": 0,
+        }
+        row.update(extra)
+        rows.append(row)
+    return rows
+
+
+def analyse(ledger_sends, server_buckets, families=("v4",)):
+    return analyze_cell_evidence(
+        cell_id="planted",
+        ledger={
+            "sends": ledger_sends,
+            "echoes": [],
+            "stalls": [],
+            "missing": False,
+            "closed": True,
+        },
+        server_analysis={"buckets_1s": server_buckets},
+        families=list(families),
+    )
+
+
+# ---------------------------------------------------------------------------------------
+# A path fault must be found
+# ---------------------------------------------------------------------------------------
+
+
+def test_a_one_family_loss_burst_is_reported_as_a_path_finding() -> None:
+    """v4 stops arriving while v6 flows: the v4/v6 differential is the whole instrument's premise."""
+    ledger = sends("v4", 50, 20) + sends("v6", 50, 20)
+    server = buckets("v4", 50, 20, short={8: 0, 9: 0}) + buckets("v6", 50, 20)
+
+    verdict = analyse(ledger, server, families=("v4", "v6"))
+
+    assert verdict["attributed"] is True, verdict
+    assert verdict["axis_a"] == "path", verdict
+    # The scope names the affected family; the survivor is what makes it a differential rather than a
+    # total blackout.
+    assert verdict["scope"] == "V4-ONLY", verdict
+    assert verdict["axis_c"] == "family-specific", verdict
+    assert verdict["up"] in ("silent", "degraded"), verdict
+
+
+def test_a_partial_shortfall_is_found_not_only_a_total_one() -> None:
+    """Half the packets in one second going missing is a finding too.
+
+    An analyser that only fires on a total blackout would miss the intermittent stalls this whole
+    project is about.
+    """
+    ledger = sends("v4", 50, 20)
+    server = buckets("v4", 50, 20, short={8: 25})
+
+    verdict = analyse(ledger, server)
+    assert verdict["attributed"] is True, verdict
+    assert verdict["axis_a"] == "path", verdict
+
+
+def test_a_silence_in_time_with_intact_totals_is_still_found() -> None:
+    """The subtle case: the client sent nothing for 3 s, so every sent packet arrived.
+
+    Totals match exactly. The fault is only visible in TIME -- and this is the shape a mapping or
+    relay expiry produces, which is the stall the owner actually sees.
+    """
+    ledger = [s for s in sends("v4", 50, 20) if not (1_000_000_000 * 8 <= s["mono_ns"] < 1_000_000_000 * 11)]
+    server = [b for b in buckets("v4", 50, 20) if b["bucket_ts"] - BASE_TS not in (8, 9, 10)]
+    server = [dict(b, rx=50) for b in server]
+
+    verdict = analyse(ledger, server)
+    assert verdict["attributed"] is True, verdict
+    # A silence the client created is ours, and saying so is correct -- but it must be *found*.
+    assert verdict["axis_a"] == "client-send-stall", verdict
+    assert any("hole" in note for note in verdict.get("notes") or []), verdict
+
+
+# ---------------------------------------------------------------------------------------
+# Specificity must survive the sensitivity work
+# ---------------------------------------------------------------------------------------
+
+
+def test_a_clean_run_is_still_quiet() -> None:
+    """The counter-test: if this ever fires, the tests above prove nothing."""
+    ledger = sends("v4", 50, 20)
+    server = buckets("v4", 50, 20)
+    verdict = analyse(ledger, server)
+    assert verdict["attributed"] is False, verdict
+
+
+def test_our_own_ring_drops_never_become_a_path_claim() -> None:
+    """When the instrument dropped them, the path is not the explanation."""
+    ledger = sends("v4", 50, 20)
+    server = buckets("v4", 50, 20, short={8: 20}, ring_dropped=30)
+
+    verdict = analyse(ledger, server)
+    assert verdict["axis_a"] != "path", verdict
+    assert verdict.get("instrument_uncertain") is True or verdict["axis_a"] in (
+        "instrument-uncertain", None
+    ), verdict
+
+
+def test_echo_throttling_makes_the_downlink_unobserved_not_failed() -> None:
+    ledger = sends("v4", 50, 20)
+    server = buckets("v4", 50, 20, short={8: 10})
+    verdict = analyze_cell_evidence(
+        cell_id="throttled",
+        ledger={"sends": ledger, "echoes": [], "stalls": [], "missing": False, "closed": True},
+        server_analysis={"buckets_1s": server},
+        families=["v4"],
+        echo_throttled=12,
+    )
+    assert verdict["down"] == "unobserved", verdict
+    assert verdict["echo_health"]["downlink_observable"] is False
+
+
+# ---------------------------------------------------------------------------------------
+# The instrument must be able to rule itself out before blaming the path
+# ---------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("drop_kind", ["ring_dropped", "rxq_dropped"])
+def test_either_kind_of_our_own_drop_vetoes_a_path_claim(drop_kind: str) -> None:
+    """Ring overflow and kernel socket overflow are different faults in the same instrument."""
+    ledger = sends("v4", 50, 20)
+    server = buckets("v4", 50, 20, short={8: 20}, **{drop_kind: 40})
+
+    verdict = analyse(ledger, server)
+    assert verdict["axis_a"] != "path", f"{drop_kind} was allowed to become a path claim: {verdict}"

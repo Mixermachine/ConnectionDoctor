@@ -107,6 +107,11 @@ class PathEvidence:
     gateway_tcp_ok: bool | None = None
     beyond_gateway_ok: bool | None = None
     family_flowing: dict[str, bool] = field(default_factory=dict)
+    # Per-family impairment, measured second by second: a family is impaired when it recorded zero
+    # in a second while another family recorded something. `family_flowing` answers "did anything ever
+    # arrive", which stays true across a two-second blackout -- so a v4 blackout while v6 flowed was
+    # invisible to the differential, and the one axis built for the ISP conversation stayed `n/a`.
+    family_impaired: dict[str, bool] = field(default_factory=dict)
     # Direction evidence, kept separate from "where". A ledger entry proves an uplink attempt; an
     # echo absent from the client's receive log proves the downlink leg. Neither implies the other,
     # and reporting a direction without evidence would invent half of the user's symptom.
@@ -281,13 +286,21 @@ def _axes_bc(path: PathEvidence | None) -> Verdict:
         b_note = "no gateway evidence was supplied: 'where' is not observed"
 
     # Axis C: how, from the family differential. Independent of axis B.
+    # Impairment first (second-by-second), because it survives a burst that "flowing" cannot see;
+    # then the coarser "nothing ever arrived" case.
+    impaired = path.family_impaired
     flowing = path.family_flowing
-    silent = [f for f, ok in flowing.items() if not ok]
-    alive = [f for f, ok in flowing.items() if ok]
+    if impaired:
+        silent = sorted(f for f, bad in impaired.items() if bad)
+        alive = sorted(f for f, bad in impaired.items()
+                       if not bad and flowing.get(f, False))
+    else:
+        silent = sorted(f for f, ok in flowing.items() if not ok)
+        alive = sorted(f for f, ok in flowing.items() if ok)
     if len(flowing) >= 2 and silent and alive:
         axis_c = "family-specific"
         scope = f"{silent[0].upper()}-ONLY"
-        c_note = f"silent on {', '.join(sorted(silent))} while {', '.join(sorted(alive))} flowed"
+        c_note = f"silent on {', '.join(silent)} while {', '.join(alive)} flowed"
     elif len(flowing) >= 2 and silent and not alive:
         axis_c = "family-common"
         scope = "BOTH"

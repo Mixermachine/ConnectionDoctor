@@ -172,6 +172,7 @@ def analyze_cell_evidence(
     # which is exactly the false finding the shared echo bucket produced once already.
     downlink_unobservable = echo_throttled > 0 or echo_dropped > 0
     path = PathEvidence(
+        family_impaired=_family_impairment(buckets, families),
         family_flowing={f: received[f] > 0 for f in families},
         uplink_observed=any(received[f] == 0 for f in families),
         downlink_observed=(
@@ -384,3 +385,35 @@ def _arrival_dict(loss: Any) -> dict[str, Any]:
         "late_by_buffer": detail["late_by_buffer"],
         "notes": detail["notes"],
     }
+
+
+def _family_impairment(
+    buckets: list[dict[str, Any]], families: list[str]
+) -> dict[str, bool]:
+    """Which families recorded zero in a second while another family recorded something.
+
+    This is the differential the whole instrument is built on, and it has to be measured per second:
+    a family that goes quiet for two seconds inside a flowing run looks perfectly healthy by totals.
+    The rule needs no expected-rate threshold, which is why it can be trusted: it compares the two
+    families against each other in the same second, and if the client stopped sending, every family
+    is zero and nobody is flagged.
+    """
+    per_second: dict[int, dict[str, int]] = {}
+    for bucket in buckets:
+        if str(bucket.get("direction", "up")) != "up":
+            continue
+        family = str(bucket.get("family"))
+        if family not in families:
+            continue
+        second = int(bucket.get("bucket_ts") or 0)
+        per_second.setdefault(second, {})[family] = int(bucket.get("rx") or 0)
+
+    impaired = {family: False for family in families}
+    for counts in per_second.values():
+        others_flowed = any(value > 0 for value in counts.values())
+        if not others_flowed:
+            continue
+        for family, value in counts.items():
+            if value == 0:
+                impaired[family] = True
+    return impaired

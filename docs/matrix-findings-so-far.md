@@ -300,3 +300,28 @@ disagree with the gap list.
 The logic is verified under `node --test` (ten tests, run locally and skipped where node is absent).
 The drawing itself is **not** claimed as verified: that needs a browser and a person, and the tooling
 here says so rather than implying otherwise.
+
+## F21 — a two-second blackout on one family was invisible to the family differential
+
+Found by testing **sensitivity** for a change: planting a fault and requiring the analyser to find it,
+rather than planting nothing and requiring silence.
+
+Evidence: v4 sent 50/s for 20 s with two seconds arriving as zero, while v6 flowed normally throughout.
+The verdict said `axis_a: path` — correct — but `axis_c: n/a` and `scope: n/a`, so the one axis built
+for the ISP conversation ("this address family stopped, the other did not") reported nothing.
+
+The cause: `family_flowing` is `received[f] > 0` over the whole run. It answers "did anything ever
+arrive on this family", which stays true across a two-second blackout. The differential needs a
+per-**second** comparison.
+
+`_family_impairment` now compares the families against each other second by second: a family is
+impaired when it recorded zero in a second while another family recorded something. Same case after
+the fix: `axis_c: family-specific`, `scope: V4-ONLY`.
+
+Two properties that make the rule trustworthy, and they are the reason it needs no threshold:
+
+* it compares the two families against **each other**, so no expected rate has to be invented;
+* if the client stopped sending, every family is zero and **nobody** is flagged — the differential
+  cannot blame a family for our own silence.
+
+Specificity was re-checked afterwards with the full 31-cell loopback matrix.
