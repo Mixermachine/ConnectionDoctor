@@ -66,3 +66,28 @@ def test_the_checklist_allows_unsure() -> None:
 
 def test_the_checklist_forbids_the_word_loss() -> None:
     assert "Never write \"loss\"" in CHECKLIST
+
+
+MATRIX_RUNS = pathlib.Path("docs/matrix-runs.md").read_text(encoding="utf-8")
+
+
+def test_the_matrix_record_separates_loopback_from_network_evidence() -> None:
+    """A loopback row proves the machinery; it must never be quoted as evidence about a line."""
+    # The sentence wraps across lines in the markdown, so match the line, not the wrapped phrase.
+    assert "loopback row is never quoted as network evidence" in MATRIX_RUNS
+    assert "**not run: needs an armed grant**" in MATRIX_RUNS
+
+
+def test_the_matrix_record_says_every_cell_needs_a_grant() -> None:
+    assert "Every one of the 31 cells is unrunnable without a grant" in MATRIX_RUNS
+
+
+def test_the_matrix_record_requires_the_deployed_sha() -> None:
+    """D14: a cell from another SHA is `stale`, not `valid`."""
+    assert "must record the deployed SHA" in MATRIX_RUNS
+    assert "`stale`, not `valid`" in MATRIX_RUNS
+
+
+def test_the_matrix_record_names_the_gate_cell_and_its_expectations() -> None:
+    assert "iso-audio-dual" in MATRIX_RUNS
+    assert "residual deficit 0 on both families" in MATRIX_RUNS

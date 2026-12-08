@@ -1,0 +1,90 @@
+# Matrix runs
+
+The record of what the 31-cell matrix has actually been run against, what it produced, and — just as
+important — what has **not** been run.
+
+The distinction this file exists to preserve: a cell that ran on loopback proves the *machinery*, and a
+cell that ran against the real line proves something about *the line*. They are never mixed, and a
+loopback row is never quoted as network evidence.
+
+## Runs so far
+
+| # | date | target | cells | valid | notes |
+|---|---|---|---|---|---|
+| 1 | 2026-12-08 | loopback `127.0.0.1` | 31 | 28 | first full pass; found 4 harness bugs (below) |
+| 2 | 2026-12-08 | loopback `127.0.0.1` | 31 | 28 | replay 21/21 agree, nothing attributed |
+| 3 | 2026-12-08 | **real line** | **0** | — | **not run: needs an armed grant** |
+
+In every loopback run the three `iso-tls-*` cells failed, correctly: there is no TLS listener on
+loopback, so a handshake must fail. They failed for the right reason.
+
+## Bugs found by running, not by reading
+
+Each of these would have cost a night, or worse, produced a finding about the line that was really
+about the tool.
+
+| # | bug | how it would have read |
+|---|---|---|
+| 1 | the TLS probe wrapped an **unconnected** socket, so no handshake happened and it reported `ok: true` in 1.16 ms against a closed port | "TLS is fine" about a probe that could not fail |
+| 2 | a preset applied one mode's rate to another (audio at 180 Hz, refused by the server) | three cells refused at creation |
+| 3 | the stall watchdog used a fixed 250 ms, so every 1 Hz soak send looked late | 11 false `client-send-stall` exclusions in a 12 s run |
+| 4 | the rate probe asked for 200 Hz **audio**, which the server refuses by design | three cells that could never start |
+
+Plus, from the same loopback work: the shared echo bucket (`iso-video-dual` echoing 60 % of what it
+received), the partial trailing second read as non-arrival (15 % "not arrived" on loopback), the
+`not_arrived: 0` / `axis_a: path` contradiction, and the fixed hole threshold that made 1 Hz look like
+a stop. All recorded in `docs/matrix-findings-so-far.md` with the failure each one prevented.
+
+## What has not been run, and why
+
+Every one of the 31 cells is unrunnable without a grant armed by the owner:
+
+```bash
+kubectl exec -n connectiondoctor deploy/connectiondoctor -- \
+  python -m src.cli --token '<bootstrap plaintext>' arm \
+  --ttl 3600 --modes audio,soak,video --max-sessions 4
+```
+
+Then, before any night run, the acceptance checks:
+
+```bash
+python -m tools.acceptance --server https://doctor.9d3.de --token "$CD_DEVICE_TOKEN" \
+  --duration 20 --rate 20
+```
+
+A failure there means the instrument is not fit to measure yet, and no matrix cell should be started.
+
+## The first real cell
+
+`iso-audio-dual` for 600 s is the gate cell: one mode, both families, one stream per family.
+
+```bash
+python -m tools.matrix.cli --server https://doctor.9d3.de --token "$CD_DEVICE_TOKEN" \
+  --cell iso-audio-dual --duration 600 --results ./matrix-results
+```
+
+It is a gate because a **clean** result on a dual-family audio run is the cheapest possible evidence
+that the whole chain — session, streams, echo, buckets, ledger, analysis — works against a real path.
+Expected: `valid=True`, residual deficit 0 on both families, echoes ≈ sent, a plausible RTT p50.
+
+If that cell is not clean, the other 30 will not be either, and the fault is almost certainly ours.
+
+## How to record a run here
+
+Every result must record the deployed SHA, because the instrument is expected to change between runs
+(D14) and a cell from another SHA is `stale`, not `valid`. The runner enforces this: a server that does
+not report `build_sha` refuses to start a cell.
+
+```bash
+python -m tools.matrix.cli --report --results ./matrix-results > docs/matrix-runs-<date>.md
+```
+
+Then add a row to the table above with: date, target, cells run, valid count, and every cell that was
+excluded with its reason. A cell that was excluded is still evidence — of what the run could not
+measure.
+
+## The rule for the write-up
+
+No verdict beyond what the analyser produced. If it said `unattributed`, that is what gets written. If
+the tool saw nothing, the write-up says *instrument live, saw nothing* — which is a finding about the
+vantage point, not a clean bill of health for the line.
