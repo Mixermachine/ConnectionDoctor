@@ -504,30 +504,18 @@ async def admin_list_sessions(request: web.Request) -> web.Response:
     return _json({"sessions": sessions, "count": len(sessions), "limit": limit})
 
 
-@require_admin
-async def admin_session_analysis(request: web.Request) -> web.Response:
-    """Everything the analyser needs for one finished session, in one response.
+def _analysis_payload(
+    repository: Any, session_id: int, *, limit: int, since: str | None
+) -> tuple[dict[str, Any] | None, web.Response | None]:
+    """One implementation of "what did this session record", used by both read routes.
 
-    Deliberately complete rather than convenient: the per-second buckets, the gap events, the socket
-    instrument samples and the pinning history are what separate "the path was silent" from "we
-    dropped it", and a caller that has to issue four requests will eventually issue three.
+    Two callers, one shape: an admin reading any session, and a device reading its own. Two
+    implementations would drift, and the drift would be invisible until somebody compared reports.
     """
-    repository = request.app.get("repository")
-    if repository is None:  # pragma: no cover - wiring bug
-        return _error("session store unavailable", status=503, code="unavailable")
-    try:
-        session_id = int(request.match_info["session_id"])
-    except ValueError:
-        raise web.HTTPBadRequest(reason="session_id must be an integer")
-
     session = repository.session(session_id)
     if session is None:
-        return _error("no such session", status=404, code="not_found")
+        return None, None
 
-    limit = _bounded(request.query.get("limit"), MAX_ANALYSIS_ROWS, 1, MAX_ANALYSIS_ROWS)
-    since = request.query.get("since_ts")
-
-    streams = [_row_dict(r) for r in repository.streams(session_id)]
     buckets = [_row_dict(r) for r in repository.bucket_rows(session_id)]
     truncated = len(buckets) > limit
     buckets = buckets[:limit]
@@ -538,13 +526,6 @@ async def admin_session_analysis(request: web.Request) -> web.Response:
             raise web.HTTPBadRequest(reason="since_ts must be a number")
         buckets = [b for b in buckets if b["bucket_ts"] >= floor]
 
-    gaps = [_row_dict(r) for r in repository.gaps(session_id)]
-    registrations = [_row_dict(r) for r in repository.registrations(session_id)]
-    ledger = [_row_dict(r) for r in repository.ledger_segments(session_id)]
-
-    # The accounting identity, computed here rather than left to the reader: what arrived is what
-    # was counted, plus what our own ring refused. If these disagree, the run is not analysable and
-    # saying so is more useful than a plausible-looking number.
     rx_total = sum(int(b.get("rx") or 0) for b in buckets)
     ring_dropped = sum(int(b.get("ring_dropped") or 0) for b in buckets)
     identity = {
@@ -559,7 +540,7 @@ async def admin_session_analysis(request: web.Request) -> web.Response:
         entry["rx"] += int(b.get("rx") or 0)
         entry["ring_dropped"] += int(b.get("ring_dropped") or 0)
 
-    return _json(
+    return (
         {
             "session": {
                 "session_id": session.session_id,
@@ -571,19 +552,71 @@ async def admin_session_analysis(request: web.Request) -> web.Response:
                 "duration_s": session.duration_s,
                 "grant_id": session.grant_id,
             },
-            "streams": streams,
+            "streams": [_row_dict(r) for r in repository.streams(session_id)],
             "buckets_1s": buckets,
-            "gaps": gaps,
-            "registrations": registrations,
-            "send_ledger": ledger,
+            "gaps": [_row_dict(r) for r in repository.gaps(session_id)],
+            "registrations": [_row_dict(r) for r in repository.registrations(session_id)],
+            "send_ledger": [_row_dict(r) for r in repository.ledger_segments(session_id)],
             "identity": identity,
             "limits": {"limit": limit, "since_ts": since},
-        }
+        },
+        None,
     )
+
+
+@require_device
+async def my_session_analysis(request: web.Request) -> web.Response:
+    """A device reading its own finished session.
+
+    Exists so an unattended runner needs no admin credential at all: it creates a session with a
+    device token, measures, and reads back its own evidence. "Not yours" is 404, not 403 -- the same
+    rule the live detail route already follows, so the endpoint cannot be used to probe which
+    session ids exist.
+    """
+    repository = request.app.get("repository")
+    if repository is None:  # pragma: no cover - wiring bug
+        return _error("session store unavailable", status=503, code="unavailable")
+    auth = request["auth"]
+    try:
+        session_id = int(request.match_info["session_id"])
+    except ValueError:
+        raise web.HTTPBadRequest(reason="session_id must be an integer")
+    session = repository.session(session_id)
+    if session is None or session.device_label != auth.label:
+        return _error("no such session", status=404, code="not_found")
+    limit = _bounded(request.query.get("limit"), MAX_ANALYSIS_ROWS, 1, MAX_ANALYSIS_ROWS)
+    payload, error = _analysis_payload(
+        repository, session_id, limit=limit, since=request.query.get("since_ts")
+    )
+    if error is not None:
+        return error
+    return _json(payload or {})
+
+
+@require_admin
+async def admin_session_analysis(request: web.Request) -> web.Response:
+    """Everything the analyser needs for one finished session, in one response."""
+    repository = request.app.get("repository")
+    if repository is None:  # pragma: no cover - wiring bug
+        return _error("session store unavailable", status=503, code="unavailable")
+    try:
+        session_id = int(request.match_info["session_id"])
+    except ValueError:
+        raise web.HTTPBadRequest(reason="session_id must be an integer")
+    if repository.session(session_id) is None:
+        return _error("no such session", status=404, code="not_found")
+    limit = _bounded(request.query.get("limit"), MAX_ANALYSIS_ROWS, 1, MAX_ANALYSIS_ROWS)
+    payload, error = _analysis_payload(
+        repository, session_id, limit=limit, since=request.query.get("since_ts")
+    )
+    if error is not None:
+        return error
+    return _json(payload or {})
 
 
 ROUTES: list[tuple[str, str, Any]] = [
     ("GET", "/api/sessions/{session_id}", session_detail),
+    ("GET", "/api/sessions/{session_id}/analysis", my_session_analysis),
     ("POST", "/api/sessions", create_session),
     ("POST", "/api/sessions/{session_id}/stop", stop_session),
     ("GET", "/api/requests/{request_id}", poll_request),

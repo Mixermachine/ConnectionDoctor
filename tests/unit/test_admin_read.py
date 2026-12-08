@@ -257,3 +257,47 @@ async def test_listing_returns_newest_first(client) -> None:
     assert body["count"] == 1
     assert body["sessions"][0]["device_label"] == "laptop"
     assert json.loads(json.dumps(body["sessions"][0]["modes"])) == ["audio"]
+
+
+# ---------------------------------------------------------------------------------------
+# The device route: a runner must not need an admin credential to read its own evidence
+# ---------------------------------------------------------------------------------------
+
+async def test_a_device_can_read_its_own_finished_session(client) -> None:
+    c, store = client
+    # The fixture session belongs to label "laptop"; the device token is for label "laptop".
+    resp = await c.get(
+        f"/api/sessions/{store.session_id}/analysis", headers=auth(store.device_token)
+    )
+    assert resp.status == 200
+    body = await resp.json()
+    assert body["session"]["session_id"] == store.session_id
+    assert body["identity"]["bucket_rx_sum"] == 12 * 50 - 2
+
+
+async def test_a_device_cannot_read_someone_elses_session(client) -> None:
+    """404, not 403: 'not yours' must be indistinguishable from 'not there'."""
+    c, store = client
+    _, other = store.registry.create(label="other-laptop", scope="request", created_by="test")
+    resp = await c.get(
+        f"/api/sessions/{store.session_id}/analysis", headers=auth(other)
+    )
+    assert resp.status == 404
+
+
+async def test_the_device_analysis_matches_the_admin_analysis(client) -> None:
+    """One shape, two callers. Drift here would be invisible until two reports disagreed."""
+    c, store = client
+    mine = await c.get(
+        f"/api/sessions/{store.session_id}/analysis", headers=auth(store.device_token)
+    )
+    theirs = await c.get(
+        f"/api/admin/sessions/{store.session_id}/analysis", headers=auth(store.admin_token)
+    )
+    assert (await mine.json()) == (await theirs.json())
+
+
+async def test_the_device_route_requires_a_token_at_all(client) -> None:
+    c, store = client
+    resp = await c.get(f"/api/sessions/{store.session_id}/analysis")
+    assert resp.status == 401

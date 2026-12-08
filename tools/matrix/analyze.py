@@ -123,6 +123,10 @@ class CellAnalysis:
     per_family: dict[str, dict[str, Any]] = field(default_factory=dict)
     stalls: int = 0
     excluded_seconds: int = 0
+    # Echo summary lives here rather than being bolted on by the runner: `slots=True` means an
+    # attribute that is not declared cannot be assigned at all, and a runner that tried would crash
+    # on its first live cell.
+    echoes: dict[str, Any] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
 
     @property
@@ -137,6 +141,7 @@ class CellAnalysis:
             "stalls": self.stalls,
             "excluded_seconds": self.excluded_seconds,
             "residual_deficit": self.residual_deficit,
+            "echoes": self.echoes,
             "notes": self.notes,
         }
 

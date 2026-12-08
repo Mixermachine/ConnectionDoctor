@@ -201,3 +201,12 @@ def test_the_rendered_section_states_the_vantage_point_and_the_rule(tmp_path) ->
     assert "Wi-Fi unless proven otherwise" in md
     assert "only column that may be described as path silence" in md
     assert "loss" not in md.lower(), "the word 'loss' is not allowed for something unobserved"
+
+
+def test_echoes_is_a_declared_field_not_a_bolted_on_attribute(tmp_path) -> None:
+    """`slots=True` makes undeclared attributes impossible: the runner would crash on cell one."""
+    path = write_ledger(tmp_path, sends("v4", 10))
+    result = analyse_cell("c7", load_ledger(path), {"buckets_1s": buckets("v4", 1, 10)},
+                          families=["v4"])
+    result.echoes = echo_summary(load_ledger(path))
+    assert "echoes" in result.as_dict()
