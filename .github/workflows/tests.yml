@@ -40,6 +40,11 @@ jobs:
       - name: Undefined-name lint (the copy-paste gate)
         run: flake8 --select=F821,F811,F841 src/ config/ tests/ tools/
 
+      - name: UI contrast
+        # Two text colours were below AA when this was first measured; a palette can regress the same
+        # way, so the check runs on every push.
+        run: python -m tools.contrast
+
       - name: UI snapshots match the renderer
         # The five screens are committed as the renderer's own output. If the renderer changes and the
         # snapshots are not regenerated, the committed review artefact stops describing the page.

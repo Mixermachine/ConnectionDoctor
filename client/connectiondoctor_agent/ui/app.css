@@ -8,8 +8,8 @@
   --muted: #98a1a9;
   --ok: #4f9d69;
   --warn: #c9a227;
-  --bad: #c4553b;
-  --idle: #6b7480;
+  --bad: #c9634b;   /* was #c4553b: 4.25:1 on --bg, below AA for text */
+  --idle: #7a828d;  /* was #6b7480: 4.00:1 on --bg, below AA for text */
   --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
   --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
