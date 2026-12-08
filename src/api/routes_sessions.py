@@ -729,6 +729,142 @@ async def admin_session_dashboard(request: web.Request) -> web.Response:
     return _json(payload)
 
 
+def _session_evidence(repository: Any, session_id: int) -> tuple[Any, dict[str, Any]] | None:
+    """The rows a document needs, or None when the session does not exist."""
+    session = repository.session(session_id)
+    if session is None:
+        return None
+    return session, {
+        "buckets": [_row_dict(r) for r in repository.bucket_rows(session_id)],
+        "gaps": [_row_dict(r) for r in repository.gaps(session_id)],
+        "streams": [_row_dict(r) for r in repository.streams(session_id)],
+        "ledger": [_row_dict(r) for r in repository.ledger_segments(session_id)],
+    }
+
+
+def _expected_per_second(streams: list[dict[str, Any]], buckets: list[dict[str, Any]]) -> dict[str, int]:
+    """Nominal packets per second per family, from the issued plan.
+
+    Only used to mark seconds that are short. A stream with no rate contributes nothing rather than a
+    guessed number, because a wrong expectation turns a healthy second into a reported fault.
+    """
+    totals: dict[str, int] = {}
+    families = {str(b.get("family")) for b in buckets if b.get("family")}
+    # Only streams that actually carried something contribute an expectation. A granted mode that
+    # never sent would otherwise inflate the target and mark EVERY second short -- a fabricated fault
+    # report on a run that behaved exactly as configured. A stream that was entirely dead is reported
+    # by the dashboard as "nothing arrived", which is the honest place for it.
+    carrying = {
+        (int(b.get("stream_id") or 0), str(b.get("family")))
+        for b in buckets
+        if int(b.get("rx") or 0) > 0
+    }
+    for stream in streams:
+        rate = stream.get("rate_hz")
+        if not rate:
+            continue
+        try:
+            rate_value = float(rate)
+        except (TypeError, ValueError):
+            continue
+        stream_families = stream.get("families") or []
+        if isinstance(stream_families, str):
+            try:
+                import json as _json
+
+                stream_families = _json.loads(stream_families)
+            except ValueError:
+                stream_families = []
+        for family in stream_families:
+            key = (int(stream.get("stream_id") or 0), str(family))
+            if str(family) in families and key in carrying:
+                totals[str(family)] = totals.get(str(family), 0) + int(round(rate_value))
+    return totals
+
+
+@require_admin
+async def admin_stall_timeline(request: web.Request) -> web.Response:
+    """`stall-timeline.md`, the document an ISP ticket attaches."""
+    repository = request.app.get("repository")
+    if repository is None:  # pragma: no cover - wiring bug
+        return _error("session store unavailable", status=503, code="unavailable")
+    session_id = int(request.match_info["session_id"])
+    found = _session_evidence(repository, session_id)
+    if found is None:
+        return _error("no such session", status=404, code="not_found")
+    session, evidence = found
+
+    from src.analysis.dashboard import build_mode_cards
+    from src.export.stall_timeline import render_stall_timeline
+
+    cards = build_mode_cards(
+        session={"session_id": session.session_id, "modes": session.modes,
+                 "state": session.state},
+        streams=evidence["streams"],
+        buckets=evidence["buckets"],
+        gaps=evidence["gaps"],
+        ledger_segments=evidence["ledger"],
+    )
+    # Only a server-recorded expectation may mark a second short. The nominal rate is NOT a
+    # per-second threshold: a healthy 50 Hz second holds 48-50 packets, so comparing against 50
+    # marked almost every second short on a run that behaved exactly as configured. An invented
+    # threshold produces invented faults.
+    recorded = {
+        str(b.get("family")): int(b.get("expected") or 0)
+        for b in evidence["buckets"]
+        if int(b.get("expected") or 0) > 0
+    }
+    document = render_stall_timeline(
+        session={
+            "session_id": session.session_id,
+            "device_label": session.device_label,
+            "modes": session.modes,
+            "state": session.state,
+            "created_at": session.created_at,
+            "closed_at": session.closed_at,
+            "grant_id": session.grant_id,
+            "build_sha": request.app.get("build_sha", "unknown"),
+        },
+        buckets=evidence["buckets"],
+        gaps=evidence["gaps"],
+        cards=cards,
+        expected_per_second=recorded or None,
+    )
+    return web.Response(
+        text=document,
+        content_type="text/markdown",
+        charset="utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="stall-timeline-{session_id}.md"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@require_admin
+async def admin_export_csv(request: web.Request) -> web.Response:
+    """The same evidence as CSV, for a spreadsheet. Empty cells, never zeros."""
+    repository = request.app.get("repository")
+    if repository is None:  # pragma: no cover - wiring bug
+        return _error("session store unavailable", status=503, code="unavailable")
+    session_id = int(request.match_info["session_id"])
+    found = _session_evidence(repository, session_id)
+    if found is None:
+        return _error("no such session", status=404, code="not_found")
+
+    from src.export.stall_timeline import render_csv
+
+    return web.Response(
+        text=render_csv(found[1]["buckets"]),
+        content_type="text/csv",
+        charset="utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="session-{session_id}.csv"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
 @require_admin
 async def admin_audit(request: web.Request) -> web.Response:
     """Read-only over an append-only table. There is no POST, PUT or DELETE here, by design."""
@@ -876,6 +1012,8 @@ ROUTES: list[tuple[str, str, Any]] = [
     ("GET", "/api/admin/sessions", admin_list_sessions),
     ("GET", "/api/admin/sessions/{session_id}/analysis", admin_session_analysis),
     ("GET", "/api/admin/sessions/{session_id}/dashboard", admin_session_dashboard),
+    ("GET", "/api/admin/sessions/{session_id}/stall-timeline", admin_stall_timeline),
+    ("GET", "/api/admin/sessions/{session_id}/export.csv", admin_export_csv),
     ("GET", "/api/admin/audit", admin_audit),
     ("GET", "/api/admin/grants", admin_grants),
     ("GET", "/api/admin/server", admin_server),

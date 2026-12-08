@@ -163,3 +163,17 @@ One thing that test taught, and it is the design working as intended: skipping *
 produced **no gap at all**. There was a hole in the sequence numbering but no silence in time, and a gap
 is an observed silence, not a missing sequence number -- a client that stops sending has not created
 evidence about the path.
+
+## F15 — the nominal rate is not a per-second threshold
+
+The first live `stall-timeline.md` said **"9 seconds short of expected"** for a run that sent exactly
+its configured rate. Two separate mistakes stacked:
+
+1. a granted-but-unused stream (video, 180 Hz) was added to the target, so every second looked short
+   against 230/s while only audio was sending;
+2. even with that fixed, a healthy 50 Hz second holds 48–50 packets, so comparing against the nominal
+   50 marked almost every second short.
+
+The document now marks a second short **only** against a per-second expectation the server actually
+recorded. When it recorded none, the line reads `not compared` with the reason. An invented threshold
+produces invented faults, and this document exists to be attached to a complaint about a real one.
