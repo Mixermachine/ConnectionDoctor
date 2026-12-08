@@ -314,106 +314,13 @@ def cell_verdict(
     *,
     families: Iterable[str] | None = None,
 ) -> dict[str, Any]:
-    """Run the attribution ladder over one cell's evidence.
+    """Delegate to the shared implementation.
 
-    A cell is not a gap, so this is explicitly a *summary*: it attributes the cell's total residual
-    deficit, not each silence inside it. That distinction is in the notes, because a per-cell verdict
-    quoted as a per-incident finding is exactly the kind of quiet upgrade this project keeps
-    refusing to make.
-
-    Nothing is attributed when the residual deficit is zero: there was no silence, so there is no
-    question to answer, and inventing a verdict would be worse than reporting none.
+    Kept as a thin wrapper so the matrix and the client agent cannot diverge: one of them learning a
+    new honesty rule and the other not is precisely the drift this project keeps catching.
     """
-    from src.analysis.attribution import (
-        Integrity,
-        LedgerEvidence,
-        MachineEvidence,
-        PathEvidence,
-        attribute,
+    from src.analysis.compose import analyze_cell_evidence
+
+    return analyze_cell_evidence(
+        cell_id=cell_id, ledger=ledger, server_analysis=server_analysis, families=families
     )
-
-    families = list(families or sorted({str(s["family"]) for s in ledger["sends"]}))
-    buckets = (server_analysis or {}).get("buckets_1s") or []
-
-    ring = sum(int(b.get("ring_dropped") or 0) for b in buckets if b.get("direction", "up") == "up")
-    rxq = sum(int(b.get("rxq_dropped") or 0) for b in buckets if b.get("direction", "up") == "up")
-    echo_dropped = int(((server_analysis or {}).get("identity") or {}).get("echo_tx_dropped") or 0)
-
-    integrity = Integrity(rxq_dropped_delta=rxq, ring_dropped=ring, echo_tx_dropped=echo_dropped)
-
-    # A stall longer than the machine-freeze threshold is positive evidence about this machine.
-    worst_stall_ms = max((float(s.get("late_ms") or 0.0) for s in ledger["stalls"]), default=0.0)
-    machine = MachineEvidence(
-        wall_vs_mono_divergence_ms=worst_stall_ms,
-        machine_sleep_detected=worst_stall_ms > 2000.0,
-    )
-
-    sent_by_family: dict[str, int] = {}
-    got_by_family: dict[str, int] = {}
-    echoes_by_family: dict[str, int] = {}
-    for family in families:
-        sent_by_family[family] = len([s for s in ledger["sends"] if str(s["family"]) == family])
-        got_by_family[family] = sum(
-            int(b.get("rx") or 0)
-            for b in buckets
-            if str(b.get("family")) == family and b.get("direction", "up") == "up"
-        )
-        echoes_by_family[family] = len(
-            [e for e in ledger["echoes"] if str(e["family"]) == family]
-        )
-
-    short = {
-        family: got_by_family[family] < sent_by_family[family]
-        for family in families
-        if sent_by_family[family] > 0
-    }
-    if not any(short.values()):
-        return {
-            "cell_id": cell_id,
-            "attributed": False,
-            "reason": "no residual deficit: there was no silence to attribute",
-            "per_family": {
-                f: {"sent": sent_by_family[f], "received": got_by_family[f]} for f in families
-            },
-        }
-
-    ledger_evidence = LedgerEvidence(
-        status="missing" if ledger.get("missing") else "complete",
-        # The ledger records every send it made, so a deficit means entries exist for the packets
-        # that did not arrive. That is the strongest available basis.
-        covers_missing_range=not ledger.get("missing"),
-        heartbeat_continued=True,
-    )
-    path = PathEvidence(
-        family_flowing={f: got_by_family[f] > 0 for f in families},
-        uplink_observed=any(got_by_family[f] == 0 for f in families),
-        downlink_observed=any(echoes_by_family[f] == 0 for f in families),
-    )
-
-    gap_start = min((int(s["mono_ns"]) for s in ledger["sends"]), default=0)
-    gap_end = max((int(s["mono_ns"]) for s in ledger["sends"]), default=0)
-    verdict = attribute(
-        gap_start_ns=gap_start,
-        gap_end_ns=gap_end,
-        integrity=integrity,
-        machine=machine,
-        ledger=ledger_evidence,
-        path=path,
-    )
-    payload = verdict.as_dict()
-    payload["cell_id"] = cell_id
-    payload["attributed"] = True
-    payload["summary_scope"] = "whole cell, not per incident"
-    payload["per_family"] = {
-        f: {
-            "sent": sent_by_family[f],
-            "received": got_by_family[f],
-            "echoes": echoes_by_family[f],
-            "short": short.get(f, False),
-        }
-        for f in families
-    }
-    payload["notes"] = list(payload.get("notes") or []) + [
-        "this attributes the cell's total deficit, not each silence inside it"
-    ]
-    return payload

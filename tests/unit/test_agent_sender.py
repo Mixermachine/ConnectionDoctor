@@ -80,3 +80,34 @@ def test_the_server_plan_wins_over_the_configuration(tmp_path) -> None:
                           rate_hz=50.0)
     e = SenderEngine(session_id=1, key=KEY, streams=streams, config=config)
     assert e._streams[0].rate_hz == 25.0
+
+
+# ---------------------------------------------------------------------------------------
+# The shared composition: matrix and agent must not diverge
+# ---------------------------------------------------------------------------------------
+
+def test_both_callers_use_one_implementation() -> None:
+    """A new honesty rule must reach the agent and the matrix at the same time."""
+    import inspect
+
+    from tools.matrix import analyze as matrix_analyze
+
+    source = inspect.getsource(matrix_analyze.cell_verdict)
+    assert "src.analysis.compose" in source, "the matrix analyser must delegate, not reimplement"
+
+
+def test_the_composed_payload_does_not_use_the_word_loss() -> None:
+    """`not_arrived` is what was observed; `loss` is what it might mean."""
+    from src.analysis.compose import analyze_cell_evidence
+
+    ledger = {"sends": [{"family": "v4", "stream_id": 1, "seq": i} for i in range(1, 51)],
+              "echoes": [], "stalls": [], "missing": False}
+    payload = analyze_cell_evidence(
+        cell_id="c", ledger=ledger,
+        server_analysis={"buckets_1s": [{"family": "v4", "direction": "up", "rx": 10,
+                                         "bucket_ts": 1, "ring_dropped": 0, "rxq_dropped": 0}]},
+        families=["v4"],
+    )
+    assert "loss" not in __import__("json").dumps(payload).lower()
+    assert payload["arrival"]["not_arrived"] == 40
+    assert payload["arrival"]["basis"] == "ledger"
