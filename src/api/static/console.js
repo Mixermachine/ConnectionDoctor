@@ -1,0 +1,229 @@
+/* ConnectionDoctor admin console.
+ *
+ * No cookies, no server session, no third-party origins. The admin token lives in sessionStorage and
+ * is sent as a Bearer header, which is the only reason this file exists: the CSP forbids inline
+ * script, so the page can carry no behaviour of its own.
+ *
+ * Two rules the UI follows, because the instrument must not overstate:
+ *   - a value the server did not report renders as `unobserved`, never as 0 or "ok";
+ *   - a refusal shows the server's own `code`, so a 403 and a 409 are not collapsed into "error".
+ */
+'use strict';
+
+const TOKEN_KEY = 'cd_admin_token';
+const el = (id) => document.getElementById(id);
+
+function token() {
+  return sessionStorage.getItem(TOKEN_KEY) || '';
+}
+
+async function api(path, options = {}) {
+  const headers = Object.assign({}, options.headers || {});
+  if (token()) headers.Authorization = 'Bearer ' + token();
+  if (options.body !== undefined) headers['Content-Type'] = 'application/json';
+  const response = await fetch(path, {
+    method: options.method || 'GET',
+    headers,
+    body: options.body === undefined ? undefined : JSON.stringify(options.body),
+  });
+  let body = null;
+  try {
+    body = await response.json();
+  } catch (err) {
+    body = { error: 'response was not JSON', code: 'not_json' };
+  }
+  if (!response.ok) {
+    const code = body && body.code ? body.code : 'http_' + response.status;
+    const message = body && body.error ? body.error : 'request refused';
+    const error = new Error(message);
+    error.code = code;
+    error.status = response.status;
+    throw error;
+  }
+  return body;
+}
+
+function setStatus(message, isError) {
+  const node = el('status');
+  node.textContent = message || '';
+  node.className = isError ? 'status error' : 'status';
+}
+
+function cell(row, text) {
+  const td = document.createElement('td');
+  td.textContent = text === null || text === undefined ? 'unobserved' : String(text);
+  row.appendChild(td);
+  return td;
+}
+
+function table(container, columns, rows, emptyText) {
+  container.textContent = '';
+  if (!rows.length) {
+    const p = document.createElement('p');
+    p.className = 'empty';
+    p.textContent = emptyText;
+    container.appendChild(p);
+    return;
+  }
+  const table_ = document.createElement('table');
+  const head = document.createElement('tr');
+  columns.forEach((name) => {
+    const th = document.createElement('th');
+    th.textContent = name;
+    head.appendChild(th);
+  });
+  table_.appendChild(head);
+  rows.forEach((values) => {
+    const tr = document.createElement('tr');
+    values.forEach((value) => cell(tr, value));
+    table_.appendChild(tr);
+  });
+  container.appendChild(table_);
+}
+
+/* -- overview ------------------------------------------------------------- */
+async function loadOverview() {
+  const [status, grants] = await Promise.all([api('/api/admin/status'), api('/api/admin/grants')]);
+  el('admission-state').textContent = status.state || 'unobserved';
+  el('admission-grant').textContent = status.grant
+    ? status.grant.grant_id + ' (' + status.grant.remaining_s + ' s left)'
+    : 'no grant';
+  el('admission-sessions').textContent = String(status.active_sessions);
+  el('admission-pending').textContent = String(status.pending_requests);
+  const history = grants.history || [];
+  table(
+    el('grant-history'),
+    ['grant', 'sessions', 'first', 'last'],
+    history.map((g) => [g.grant_id, g.sessions, g.first_started_at, g.last_started_at]),
+    'No grant has produced a session yet.'
+  );
+}
+
+/* -- requests ------------------------------------------------------------- */
+async function loadRequests() {
+  const body = await api('/api/admin/requests');
+  const rows = body.requests || [];
+  table(
+    el('requests'),
+    ['id', 'device', 'modes', 'duration', 'bytes', 'state'],
+    rows.map((r) => [r.request_id, r.device_label, (r.modes || []).join(','), r.duration_s,
+      r.bytes_estimate, r.state]),
+    'No session requests are pending.'
+  );
+}
+
+async function decide(requestId, action) {
+  try {
+    await api('/api/admin/requests/' + encodeURIComponent(requestId) + '/' + action,
+      { method: 'POST', body: {} });
+    setStatus(action + ' accepted for ' + requestId, false);
+  } catch (err) {
+    setStatus(action + ' refused: ' + err.code + ' (' + err.message + ')', true);
+  }
+  await refresh();
+}
+
+/* -- clients -------------------------------------------------------------- */
+async function loadClients() {
+  const body = await api('/api/admin/clients');
+  const rows = body.clients || [];
+  table(
+    el('clients'),
+    ['id', 'label', 'scope', 'status', 'last seen'],
+    rows.map((c) => [c.client_id, c.label, c.scope, c.status, c.last_seen_at]),
+    'No client tokens exist.'
+  );
+}
+
+async function createClient() {
+  const label = el('new-label').value.trim();
+  const scope = el('new-scope').value;
+  if (!label) {
+    setStatus('a label is required', true);
+    return;
+  }
+  try {
+    const body = await api('/api/admin/clients', { method: 'POST', body: { label, scope } });
+    /* Shown once, and only here: the server stores a hash, so it cannot be recovered later. */
+    el('new-token').textContent = body.token;
+    el('new-token-wrap').hidden = false;
+    setStatus('created ' + label + ' — copy the token now, it is not recoverable', false);
+  } catch (err) {
+    setStatus('create refused: ' + err.code + ' (' + err.message + ')', true);
+  }
+  await loadClients();
+}
+
+async function clientAction(clientId, action) {
+  try {
+    if (action === 'delete') {
+      await api('/api/admin/clients/' + clientId, { method: 'DELETE' });
+    } else {
+      await api('/api/admin/clients/' + clientId + '/' + action, { method: 'POST', body: {} });
+    }
+    setStatus(action + ' applied to client ' + clientId, false);
+  } catch (err) {
+    setStatus(action + ' refused: ' + err.code + ' (' + err.message + ')', true);
+  }
+  await loadClients();
+}
+
+/* -- audit ---------------------------------------------------------------- */
+async function loadAudit() {
+  const body = await api('/api/admin/audit?limit=200');
+  const rows = body.audit || [];
+  table(
+    el('audit'),
+    ['when', 'actor', 'action', 'target', 'outcome'],
+    rows.map((r) => [r.ts_iso, r.actor, r.action, r.target, r.outcome]),
+    'The audit trail is empty.'
+  );
+}
+
+/* -- wiring --------------------------------------------------------------- */
+async function refresh() {
+  if (!token()) {
+    setStatus('Enter an admin token to load anything. This page holds no data on its own.', true);
+    return;
+  }
+  try {
+    await loadOverview();
+    await loadRequests();
+    await loadClients();
+    await loadAudit();
+    setStatus('loaded', false);
+  } catch (err) {
+    setStatus('refused: ' + err.code + ' (' + err.message + ')', true);
+  }
+}
+
+function saveToken() {
+  const value = el('token').value.trim();
+  if (value) sessionStorage.setItem(TOKEN_KEY, value);
+  else sessionStorage.removeItem(TOKEN_KEY);
+  refresh();
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  el('token').value = token();
+  el('save-token').addEventListener('click', saveToken);
+  el('forget-token').addEventListener('click', () => {
+    sessionStorage.removeItem(TOKEN_KEY);
+    el('token').value = '';
+    el('new-token-wrap').hidden = true;
+    setStatus('token forgotten', false);
+  });
+  el('refresh').addEventListener('click', refresh);
+  el('create-client').addEventListener('click', createClient);
+  el('requests').addEventListener('click', (event) => {
+    const id = event.target.getAttribute('data-request');
+    const action = event.target.getAttribute('data-action');
+    if (id && action) decide(id, action);
+  });
+  el('clients').addEventListener('click', (event) => {
+    const id = event.target.getAttribute('data-client');
+    const action = event.target.getAttribute('data-action');
+    if (id && action) clientAction(id, action);
+  });
+  refresh();
+});

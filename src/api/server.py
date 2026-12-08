@@ -19,7 +19,7 @@ from src.state import STATE
 
 
 _STATIC_DIR = Path(__file__).with_name("static")
-_STATIC_TYPES = {".css": "text/css", ".svg": "image/svg+xml"}
+_STATIC_TYPES = {".css": "text/css", ".svg": "image/svg+xml", ".js": "text/javascript"}
 
 
 async def index(_request: web.Request) -> web.Response:
@@ -44,6 +44,18 @@ async def static_file(request: web.Request) -> web.Response:
         content_type=_STATIC_TYPES[path.suffix],
         headers={"Cache-Control": "public, max-age=300"},
     )
+
+
+async def console_page(_request: web.Request) -> web.Response:
+    """The admin console shell.
+
+    Unauthenticated on purpose, and safe because it carries no data: every value is fetched by
+    `console.js` with the admin token the operator pastes in. A page that needed a Bearer header to
+    *load* could not be opened in a browser at all, and the plan cut cookies and logins.
+    """
+    from src.api.pages import CONSOLE_HTML
+
+    return web.Response(text=CONSOLE_HTML, content_type="text/html", charset="utf-8")
 
 
 async def health(_request: web.Request) -> web.Response:
@@ -73,6 +85,7 @@ def create_app(routes: list[tuple[str, str, web.Handler]] | None = None) -> web.
     app.router.add_get("/", index)
     app.router.add_get("/static/{name}", static_file)
     app.router.add_get("/health", health)
+    app.router.add_get("/console", console_page)
     app.router.add_get("/api/status", status)
     for method, path, handler in routes or ():
         app.router.add_route(method, path, handler)

@@ -147,3 +147,84 @@ def render_status_page(state: dict[str, Any]) -> str:
 </body>
 </html>
 """
+
+
+CONSOLE_HTML = """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ConnectionDoctor &mdash; admin console</title>
+<link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="/static/console.css">
+</head>
+<body>
+<header>
+<h1>ConnectionDoctor <span class="muted">admin console</span></h1>
+<p class="muted">
+This page holds no data on its own. Everything below is fetched with the token you enter, which stays
+in this browser tab and is never written to a cookie or a server log. Close the tab and it is gone.
+</p>
+</header>
+
+<section class="token-box">
+<label for="token">Admin token</label>
+<input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="paste the admin token">
+<button id="save-token" type="button">Use token</button>
+<button id="forget-token" type="button">Forget</button>
+<button id="refresh" type="button">Refresh</button>
+<p id="status" class="status"></p>
+</section>
+
+<section>
+<h2>Admission</h2>
+<div class="cards">
+<div class="card"><span class="label">state</span><span id="admission-state" class="value">unobserved</span></div>
+<div class="card"><span class="label">grant</span><span id="admission-grant" class="value">unobserved</span></div>
+<div class="card"><span class="label">active sessions</span><span id="admission-sessions" class="value">unobserved</span></div>
+<div class="card"><span class="label">pending requests</span><span id="admission-pending" class="value">unobserved</span></div>
+</div>
+<h3>Grants</h3>
+<div id="grant-history" class="table-host"></div>
+</section>
+
+<section>
+<h2>Requests</h2>
+<div id="requests" class="table-host"></div>
+</section>
+
+<section>
+<h2>Clients</h2>
+<div class="row">
+<label for="new-label">label</label>
+<input id="new-label" type="text" placeholder="laptop">
+<label for="new-scope">scope</label>
+<select id="new-scope">
+<option value="request">request (device)</option>
+<option value="admin">admin</option>
+</select>
+<button id="create-client" type="button">Create</button>
+</div>
+<p id="new-token-wrap" hidden>
+<span class="label">token (shown once)</span>
+<code id="new-token" class="token"></code>
+</p>
+<div id="clients" class="table-host"></div>
+</section>
+
+<section>
+<h2>Audit</h2>
+<p class="muted">Append-only. This screen has no write path.</p>
+<div id="audit" class="table-host"></div>
+</section>
+
+<script src="/static/console.js"></script>
+</body>
+</html>
+"""
+"""The console shell, kept here rather than in the static directory.
+
+It is served by a route, not as a file, because a `.html` file in a static directory is a path someone
+will eventually make dynamic. Everything it shows is fetched by `console.js`; the page itself contains
+no data, no session id and no token, which is what makes it safe to serve unauthenticated.
+"""

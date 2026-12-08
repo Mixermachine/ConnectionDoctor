@@ -1,0 +1,13 @@
+/* Console styling. Same origin, no external fonts, no gradients: this is an instrument panel. */
+.token-box, .row { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin: 0.75rem 0; }
+.token-box input, .row input { min-width: 18rem; }
+.cards { display: flex; flex-wrap: wrap; gap: 0.75rem; margin: 0.75rem 0; }
+.card { border: 1px solid #2a2f37; border-radius: 6px; padding: 0.6rem 0.9rem; min-width: 10rem; }
+.card .label { display: block; font-size: 0.75rem; text-transform: none; color: #8b949e; }
+.card .value { display: block; font-size: 1.1rem; margin-top: 0.2rem; }
+.table-host table { width: 100%; border-collapse: collapse; margin: 0.5rem 0 1rem; }
+.table-host th, .table-host td { text-align: left; padding: 0.35rem 0.6rem; border-bottom: 1px solid #2a2f37; font-size: 0.9rem; }
+.empty { color: #8b949e; font-style: italic; }
+.status { min-height: 1.2rem; }
+.status.error { color: #f0883e; }
+.token { display: block; word-break: break-all; padding: 0.4rem; border: 1px dashed #2a2f37; }
