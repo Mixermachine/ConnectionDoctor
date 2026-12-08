@@ -21,6 +21,7 @@ loopback row is never quoted as network evidence.
 | 8 | 2026-12-08 | loopback `127.0.0.1` | 31 | 28 | after treating a missing bucket as unobserved (F30). Caught a second false positive in the hour: `preset-meeting-dual` reported `path` from a 100.9 ms hole in replies, on a cell whose counts matched exactly (F31) |
 | 9 | 2026-12-08 | loopback `127.0.0.1` | 31 | 28 | after giving the downlink silence a one-second floor (F31): nothing attributed. `667031c` |
 | 10 | 2026-12-08 | loopback `127.0.0.1` | 31 | 28 | after giving `writer_dropped` a consumer and making `attributed` agree with the axis (F32): nothing attributed, no cell uncertain, no writer drops on this box. `fb1a843` |
+| 11 | 2026-12-08 | loopback `127.0.0.1` | 31 | 28 | after `Writer.flush` stopped claiming rows before they were committed (F33): nothing attributed, nothing uncertain. `d3ba9f5` |
 | 8 | 2026-12-08 | **real line** | **0** | — | **not run: needs an armed grant** |
 
 Run 3 re-ran every cell after the per-family echo bucket, the gap recorder, the jitter columns and the

@@ -565,3 +565,27 @@ payload **still said `attributed: True`**. The flag was a bare literal. It now a
 Both are pinned: a cell with writer drops that would otherwise be a finding reports `instrument-uncertain`
 with the reason, and `_echo_counters` is asserted to read the writer field, because the middle of a
 three-step wiring is the step that silently stays disconnected.
+
+## F33 — `flush()` said "written" a moment before it was
+
+CI failed on `test_phase1_loopback.py::test_the_session_row_and_its_streams_are_persisted` with
+`session is None`. It passed three times locally, which is exactly when "flaky" is the tempting and wrong
+answer.
+
+`Writer.flush` waited for `queue.empty()`. The worker **dequeues an item before executing it**, so an
+empty queue means "nothing waiting", never "everything stored". Between dequeue and `COMMIT` there is a
+window, and under CI load it is wide enough for a reader to arrive inside it.
+
+Not a flaky test, then: a completion claim that was not true, in the component every test and the
+shutdown path trusts. Same class as F30/F31, one layer below the analyser -- an answer that arrives a
+moment too early and is believed because it is phrased like a result.
+
+Fixed with sequence numbers: `submit` assigns one, the worker records the highest finished number, and
+`flush` waits for the number that existed **when it was called**. Rejected rows are marked finished too;
+waiting for a row that will never commit is the opposite error.
+
+The test reproduces the race on purpose -- a 400 ms slow write, flush called while the item has already
+left the queue and the commit is still ahead -- and asserts first that the item left the queue, otherwise
+the race was never reproduced and the test proves nothing.
+
+Verified afterwards by matrix run 11: 31 cells, 28 valid, nothing attributed, nothing uncertain.
