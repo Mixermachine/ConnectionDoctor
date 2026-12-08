@@ -1,67 +1,440 @@
-/* Console styling. Same origin, no external fonts, no gradients: this is an instrument panel. */
-.token-box, .row { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin: 0.75rem 0; }
-.token-box input, .row input { min-width: 18rem; }
-.cards { display: flex; flex-wrap: wrap; gap: 0.75rem; margin: 0.75rem 0; }
-.card { border: 1px solid #2a2f37; border-radius: 6px; padding: 0.6rem 0.9rem; min-width: 10rem; }
-.card .label { display: block; font-size: 0.75rem; text-transform: none; color: #8b949e; }
-.card .value { display: block; font-size: 1.1rem; margin-top: 0.2rem; }
-.table-host table { width: 100%; border-collapse: collapse; margin: 0.5rem 0 1rem; }
-.table-host th, .table-host td { text-align: left; padding: 0.35rem 0.6rem; border-bottom: 1px solid #2a2f37; font-size: 0.9rem; }
-.empty { color: #8b949e; font-style: italic; }
-.status { min-height: 1.2rem; }
-.status.error { color: #f0883e; }
-.token { display: block; word-break: break-all; padding: 0.4rem; border: 1px dashed #2a2f37; }
-.card.not-measured { border-style: dashed; color: #8b949e; }
-.card .reason, .card .family, .card .markers { display: block; font-size: 0.8rem; margin-top: 0.3rem; color: #8b949e; }
-.card .markers { color: #f0883e; }
-.cards-host { margin: 0.5rem 0 1rem; }
+/* ConnectionDoctor admin console.
+ *
+ * Same origin only: no web fonts, no CDN, no assets. The glass effect is pure CSS, so it ships with the
+ * repo and needs no network at all.
+ *
+ * THE ONE RULE THAT MAKES GLASS DEFENSIBLE HERE
+ * Text on a blurred backdrop cannot be certified by flat-colour contrast maths, because blur makes the
+ * backdrop's brightness local and unknown. So: glass is used ONLY for chrome whose backdrop is the
+ * authored wash below -- the rail, the top bar, the drawer, dialogs. Every surface that carries a
+ * measurement, a table or the report is OPAQUE. Data never sits on glass.
+ *
+ * Measured budget: with glass alpha .62 the backdrop may reach grey ~170 before muted text drops under
+ * 4.5:1. The authored wash tops out near grey 38, which leaves a wide margin for blur to move it around.
+ * Nested glass (panel inside panel) was checked too and still passes at 5.37:1 worst case.
+ */
 
-/* -- arming --------------------------------------------------------------- */
-.arm-grid {
+:root {
+  /* ink ramp -- one ramp for every surface, border and text colour */
+  --sidebar: #07080d;
+  --page: #0b0d14;
+  --card: #11141c;
+  --raised: #1a1e28;
+
+  --text: #eef0f5;
+  --text-2: #a3a9b8;
+  --text-3: #848d9b; /* 5.0:1 on --raised: the tightest pairing on the page */
+
+  --accent: #d8a657;
+  --bad: #ef6b70;    /* 5.56:1 on --raised */
+  --good: #4cc38a;
+
+  --hair: rgba(238, 240, 245, 0.09);
+  --hair-strong: rgba(238, 240, 245, 0.16);
+  --glass: rgba(17, 20, 28, 0.62);
+  --glass-solid: #141a22;
+
+  --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px;
+  --sp-5: 20px; --sp-6: 24px; --sp-8: 32px;
+
+  --rail: 240px;
+  --topbar: 56px;
+
+  --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html, body { height: 100%; }
+
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--text);
+  font: 400 15px/1.5 var(--sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* The authored wash. This is the only thing the glass ever blurs: it is part of the page, not content,
+   so its brightness is known and bounded. Two dim pools, nothing else. */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(60rem 40rem at 12% -10%, rgba(216, 166, 87, 0.10), transparent 60%),
+    radial-gradient(50rem 36rem at 100% 8%, rgba(76, 195, 138, 0.06), transparent 62%);
+}
+
+.glass {
+  background: var(--glass);
+  border: 1px solid var(--hair);
+  -webkit-backdrop-filter: blur(18px) saturate(125%);
+  backdrop-filter: blur(18px) saturate(125%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+/* A browser without backdrop-filter must not get a half-transparent panel it cannot read. */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .glass { background: var(--glass-solid); }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .glass { background: var(--glass-solid); -webkit-backdrop-filter: none; backdrop-filter: none; }
+}
+
+/* -- shared bits --------------------------------------------------------- */
+a { color: var(--accent); }
+
+.skip-link {
+  position: absolute;
+  left: -9999px;
+  top: var(--sp-2);
+  z-index: 50;
+  background: var(--raised);
+  border: 1px solid var(--hair-strong);
+  border-radius: 6px;
+  padding: var(--sp-2) var(--sp-4);
+  color: var(--text);
+  text-decoration: none;
+}
+.skip-link:focus { left: var(--sp-4); }
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+h1, h2, h3 { margin: 0; font-weight: 500; letter-spacing: 0; }
+h1 { font-size: 18px; }
+h2 { font-size: 24px; line-height: 1.2; }
+h3 { font-size: 15px; line-height: 1.3; }
+
+p { margin: 0 0 var(--sp-3); }
+.muted { color: var(--text-2); }
+.meta { color: var(--text-3); font-size: 12px; }
+
+button {
+  font: inherit;
+  color: var(--text);
+  background: var(--raised);
+  border: 1px solid var(--hair-strong);
+  border-radius: 8px;
+  padding: var(--sp-2) var(--sp-4);
+  min-height: 36px;
+  cursor: pointer;
+  transition: background 140ms var(--ease), border-color 140ms var(--ease), transform 140ms var(--ease);
+}
+button:hover { background: #232833; }
+button:active { transform: scale(0.98); }
+button[disabled] { opacity: 0.55; cursor: not-allowed; }
+
+button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #14140f; /* 8.3:1 on the accent */
+  font-weight: 500;
+}
+button.primary:hover { background: #e3b978; border-color: #e3b978; }
+button.quiet { background: transparent; border-color: var(--hair); color: var(--text-2); }
+button.danger { color: var(--bad); border-color: rgba(239, 107, 112, 0.35); }
+
+input, select {
+  font: inherit;
+  color: var(--text);
+  background: var(--raised);
+  border: 1px solid var(--hair-strong);
+  border-radius: 8px;
+  padding: var(--sp-2) var(--sp-3);
+  min-height: 36px;
+}
+input[type="number"] { font-family: var(--mono); width: 9rem; }
+label { color: var(--text-2); font-size: 13px; }
+
+/* Numbers are the instrument's output: tabular, right-aligned, monospaced. */
+.num { font-family: var(--mono); font-variant-numeric: tabular-nums; text-align: right; }
+
+/* -- token access -------------------------------------------------------- */
+.access {
   display: grid;
-  gap: 0.35rem 1rem;
-  grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
-  margin: 0.75rem 0;
+  place-items: center;
+  min-height: 100%;
+  padding: var(--sp-6);
 }
+.access-card {
+  border-radius: 16px;
+  padding: var(--sp-8);
+  width: min(30rem, 100%);
+}
+.access-card h1 { margin-bottom: var(--sp-2); }
+.access-form { display: grid; gap: var(--sp-3); margin-top: var(--sp-6); }
+.access-form input { width: 100%; }
+.access-actions { display: flex; gap: var(--sp-2); }
 
-.arm-grid label.mode {
-  align-items: baseline;
+/* -- shell --------------------------------------------------------------- */
+.app {
+  display: grid;
+  grid-template-columns: var(--rail) 1fr;
+  grid-template-rows: var(--topbar) 1fr;
+  grid-template-areas: "rail top" "rail main";
+  min-height: 100vh;
+}
+.app[hidden] { display: none; }
+
+.rail {
+  grid-area: rail;
+  border-right: 1px solid var(--hair);
   display: flex;
-  flex-wrap: wrap;
-  gap: 0.4rem;
+  flex-direction: column;
+  gap: var(--sp-6);
+  padding: var(--sp-4) var(--sp-3);
+  position: sticky;
+  top: 0;
+  height: 100vh;
+}
+.rail-brand { padding: 0 var(--sp-2); }
+.rail-brand .name { font-size: 15px; font-weight: 500; }
+.rail-brand .kind { display: block; color: var(--text-3); font-size: 12px; }
+
+.nav-group { display: grid; gap: 2px; }
+.nav-group > .label {
+  color: var(--text-3);
+  font-size: 12px;
+  padding: 0 var(--sp-2);
+  margin-bottom: var(--sp-2); /* closer to its own items than to the group above */
+}
+.nav-group + .nav-group > .label { margin-top: var(--sp-4); }
+
+.nav-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  height: 32px;
+  padding: 0 var(--sp-2);
+  border-radius: 6px;
+  color: var(--text-2);
+  text-decoration: none;
+  font-size: 14px;
+}
+.nav-item:hover { background: rgba(238, 240, 245, 0.05); color: var(--text); }
+.nav-item[aria-current="page"] {
+  background: rgba(216, 166, 87, 0.12);
+  color: var(--text);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.nav-item .count {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--text-3);
+  min-width: 1.25rem;
+  text-align: right;
+}
+.nav-item[data-new="true"] .count { color: var(--accent); }
+
+.topbar {
+  grid-area: top;
+  align-items: center;
+  border-bottom: 1px solid var(--hair);
+  display: flex;
+  gap: var(--sp-4);
+  justify-content: space-between;
+  padding: 0 var(--sp-6);
+  position: sticky;
+  top: 0;
+  z-index: 5;
+}
+.topbar-left { align-items: center; display: flex; gap: var(--sp-3); min-width: 0; }
+.topbar-right { align-items: center; display: flex; gap: var(--sp-3); }
+
+.state {
+  align-items: center;
+  border: 1px solid var(--hair-strong);
+  border-radius: 999px;
+  display: inline-flex;
+  gap: var(--sp-2);
+  font-family: var(--mono);
+  font-size: 12px;
+  padding: var(--sp-1) var(--sp-3);
+  white-space: nowrap;
+}
+.state .dot {
+  background: var(--text-3);
+  border-radius: 50%;
+  height: 6px;
+  width: 6px;
+}
+.state[data-state="armed"] { border-color: rgba(216, 166, 87, 0.5); }
+.state[data-state="armed"] .dot { background: var(--accent); }
+.state[data-state="killed"] { border-color: rgba(239, 107, 112, 0.5); }
+.state[data-state="killed"] .dot { background: var(--bad); }
+
+.nav-toggle { display: none; }
+
+.main {
+  grid-area: main;
+  padding: var(--sp-8) var(--sp-6) var(--sp-8);
+  max-width: 1440px;
+}
+.panel[hidden] { display: none; }
+.panel-head { margin-bottom: var(--sp-6); }
+.panel-head h2 { margin-bottom: var(--sp-2); }
+.panel-head p { max-width: 62ch; }
+
+/* Section state: loading, refusal, empty and updated are per section, and one failing endpoint never
+   blanks the others. */
+.panel-state { font-size: 13px; color: var(--text-3); min-height: 1.2em; }
+.panel-state[data-error="true"] { color: var(--bad); }
+
+/* -- cards --------------------------------------------------------------- */
+.cards {
+  display: grid;
+  gap: var(--sp-4);
+  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  margin-bottom: var(--sp-6);
+}
+.card {
+  background: var(--card); /* opaque: data never sits on glass */
+  border: 1px solid var(--hair);
+  border-radius: 12px;
+  padding: var(--sp-5);
+}
+.card .label { color: var(--text-3); display: block; font-size: 12px; margin-bottom: var(--sp-2); }
+.card .value { display: block; font-size: 28px; line-height: 1; }
+.card .value.with-unit { font-size: 22px; }
+.card .note { color: var(--text-2); display: block; font-size: 13px; margin-top: var(--sp-2); }
+.card[data-unknown="true"] .value { color: var(--text-3); font-size: 18px; }
+
+.card.not-measured { border-style: dashed; }
+.card.not-measured .value { color: var(--text-3); font-size: 18px; }
+.card .reason, .card .family, .card .markers {
+  color: var(--text-2);
+  display: block;
+  font-size: 12px;
+  margin-top: var(--sp-1);
+}
+.card .markers { color: var(--accent); }
+
+/* -- forms --------------------------------------------------------------- */
+.form-grid { display: grid; gap: var(--sp-4); max-width: 60rem; }
+.field { display: grid; gap: var(--sp-2); }
+.field > .label { color: var(--text-2); font-size: 13px; }
+.hint { color: var(--text-3); font-size: 12px; }
+
+.presets { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+.presets button[aria-pressed="true"] {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
 }
 
-.arm-grid label.mode .reason {
-  flex-basis: 100%;
-  color: var(--muted);
-  font-size: 0.85rem;
+.arm-grid {
+  border: 1px solid var(--hair);
+  border-radius: 12px;
+  display: grid;
+  gap: var(--sp-2) var(--sp-4);
+  grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+  padding: var(--sp-4);
 }
+.mode { align-items: start; display: grid; gap: 2px var(--sp-2); grid-template-columns: auto 1fr; }
+.mode input { min-height: 0; margin: 3px 0 0; }
+.mode .name { font-family: var(--mono); font-size: 13px; }
+.mode .reason { color: var(--text-3); font-size: 12px; grid-column: 2; }
+.mode.unimplemented .name { color: var(--text-3); }
+.mode.unimplemented .reason { color: var(--bad); }
 
-/* A mode with nothing behind it is visibly not the same as one that works. */
-.arm-grid label.unimplemented input {
-  outline: 1px dashed var(--line);
+.row-of-inputs { display: flex; flex-wrap: wrap; gap: var(--sp-4); align-items: end; }
+.form-actions { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+
+/* -- tables -------------------------------------------------------------- */
+.table-host { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; }
+caption { color: var(--text-3); font-size: 12px; padding-bottom: var(--sp-2); text-align: left; }
+th, td {
+  border-bottom: 1px solid var(--hair);
+  font-size: 14px;
+  height: 40px;
+  padding: var(--sp-2) var(--sp-3);
+  text-align: left;
+  vertical-align: middle;
+  white-space: nowrap;
 }
+th { color: var(--text-3); font-size: 12px; font-weight: 400; }
+tbody tr:hover { background: rgba(238, 240, 245, 0.03); }
+td.num, th.num { text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.row-actions { display: inline-flex; gap: var(--sp-1); }
+.row-actions button { min-height: 28px; padding: 0 var(--sp-3); font-size: 13px; }
+.empty { color: var(--text-3); font-style: normal; padding: var(--sp-4) 0; }
 
-.row-actions button {
-  font-size: 0.85rem;
-  margin-right: 0.15rem;
-  padding: 0.15rem 0.45rem;
-}
-
-/* -- report --------------------------------------------------------------- */
+/* -- report -------------------------------------------------------------- */
 .report {
-  background: var(--surface, #12161c);
-  border: 1px solid var(--line);
-  border-radius: 0.4rem;
-  font-size: 0.82rem;
-  line-height: 1.45;
-  margin: 0.5rem 0 1.25rem;
-  max-height: 34rem;
+  background: var(--card);
+  border: 1px solid var(--hair);
+  border-radius: 12px;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.6;
+  margin: var(--sp-3) 0 var(--sp-6);
+  max-height: 40rem;
   overflow: auto;
-  padding: 0.85rem;
+  padding: var(--sp-5);
   white-space: pre-wrap;
   word-break: break-word;
 }
+.report-actions { align-items: center; display: flex; gap: var(--sp-3); flex-wrap: wrap; }
 
-/* Number fields sit next to a label and a button; 18rem each pushed the row off the page. */
-.row input[type='number'] { min-width: 7rem; max-width: 9rem; }
+.token { border: 1px dashed var(--hair-strong); border-radius: 8px; display: block; padding: var(--sp-3); word-break: break-all; font-family: var(--mono); font-size: 13px; }
+
+/* -- responsive ---------------------------------------------------------- */
+@media (max-width: 1024px) {
+  .app { grid-template-columns: 1fr; grid-template-areas: "top" "main"; }
+  .rail {
+    border-right: none;
+    border-bottom: 1px solid var(--hair);
+    height: auto;
+    position: fixed;
+    inset: 0 auto 0 0;
+    width: min(20rem, 86vw);
+    z-index: 20;
+    transform: translateX(-100%);
+    transition: transform 220ms var(--ease);
+    overflow-y: auto;
+  }
+  .rail[data-open="true"] { transform: translateX(0); }
+  .nav-toggle { display: inline-flex; }
+  .main { padding: var(--sp-6) var(--sp-4); }
+  .topbar { padding: 0 var(--sp-4); }
+}
+
+@media (max-width: 768px) {
+  .card .value { font-size: 24px; }
+  .access-card { padding: var(--sp-6); }
+  /* Tables keep their headers in a scroll container rather than becoming label/value stacks, which
+     would sever each row from the actions that belong to it. */
+  .table-host { border: 1px solid var(--hair); border-radius: 12px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.001ms !important; transition-duration: 0.001ms !important; }
+}
+
+/* Visually hidden, still announced. The live region is the only one on the page: section states are
+   plain text and it is the announcer that speaks transitions, so a screen reader is not flooded by
+   every section refreshing at once. */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}

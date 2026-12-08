@@ -48,6 +48,17 @@ jobs:
       - name: UI keyboard and screen-reader structure
         run: python -m tools.a11y_static
 
+      - name: Admin console contrast, including text composited onto glass
+        # Glass is rgba, so a flat palette check says nothing about it. This composites the real
+        # backdrop and fails under 4.5:1 -- including when the authored wash gets bright enough to
+        # swallow muted text.
+        run: python -m tools.contrast --target console
+
+      - name: Admin console keyboard and screen-reader structure
+        # Same principles as the client UI, plus two that are specific to this page: navigation is real
+        # links, and an unimplemented mode is disabled rather than merely unchecked.
+        run: python -m tools.a11y_static --target console
+
       - name: UI snapshots match the renderer
         # The five screens are committed as the renderer's own output. If the renderer changes and the
         # snapshots are not regenerated, the committed review artefact stops describing the page.

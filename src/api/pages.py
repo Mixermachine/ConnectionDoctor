@@ -159,124 +159,233 @@ CONSOLE_HTML = """<!DOCTYPE html>
 <link rel="stylesheet" href="/static/console.css">
 </head>
 <body>
-<header>
-<h1>ConnectionDoctor <span class="muted">admin console</span></h1>
-<p class="muted">
-This page holds no data on its own. Everything below is fetched with the token you enter, which stays
-in this browser tab and is never written to a cookie or a server log. Close the tab and it is gone.
-</p>
-</header>
+<a class="skip-link" href="#main">Skip to content</a>
+<p id="announcer" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
 
-<section class="token-box">
+<!-- Access gate. This is not authentication: it keeps data off a page you have not unlocked, and the
+     copy says so. Every request is authorised by the server with a bearer header, which is the only
+     thing that protects anything here. -->
+<div id="access" class="access">
+<div class="access-card glass" role="region" aria-labelledby="access-title">
+<h1 id="access-title">ConnectionDoctor <span class="muted">admin console</span></h1>
+<p class="muted">
+Enter the admin token to load console data. It is kept in this browser tab only, sent as an
+Authorization header, and never placed in a URL. There is no server session: this gate keeps data off a
+page you have not unlocked, and the server refuses every request that does not carry a valid token.
+</p>
+<form class="access-form" id="access-form">
 <label for="token">Admin token</label>
 <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="paste the admin token">
-<button id="save-token" type="button">Use token</button>
-<button id="forget-token" type="button">Forget</button>
-<button id="refresh" type="button">Refresh</button>
-<p id="status" class="status"></p>
+<div class="access-actions">
+<button id="save-token" class="primary" type="submit">Unlock console</button>
+<button id="forget-token" class="quiet" type="button" hidden>Forget token</button>
+</div>
+</form>
+<p id="access-status" class="panel-state"></p>
+</div>
+</div>
+
+<!-- Shell. Hidden until a token has been accepted by the server. -->
+<div id="app" class="app" hidden>
+<nav class="rail glass" id="rail" aria-label="Console sections">
+<div class="rail-brand">
+<span class="name">ConnectionDoctor</span>
+<span class="kind">admin console</span>
+</div>
+<div class="nav-group">
+<span class="label" id="nav-operate">Operate</span>
+<a class="nav-item" href="#overview" aria-describedby="nav-operate">Overview</a>
+<a class="nav-item" href="#admission" aria-describedby="nav-operate">Admission</a>
+<a class="nav-item" href="#requests" aria-describedby="nav-operate">Requests <span class="count" id="count-requests">0</span></a>
+<a class="nav-item" href="#sessions" aria-describedby="nav-operate">Sessions <span class="count" id="count-sessions">0</span></a>
+</div>
+<div class="nav-group">
+<span class="label" id="nav-maintain">Maintain</span>
+<a class="nav-item" href="#clients" aria-describedby="nav-maintain">Clients</a>
+<a class="nav-item" href="#retention" aria-describedby="nav-maintain">Retention</a>
+<a class="nav-item" href="#audit" aria-describedby="nav-maintain">Audit</a>
+</div>
+</nav>
+
+<header class="topbar glass">
+<div class="topbar-left">
+<button id="nav-toggle" class="nav-toggle quiet" type="button" aria-expanded="false" aria-controls="rail">Sections</button>
+<span class="state" id="admission-chip" data-state="closed"><span class="dot"></span><span id="admission-chip-text">CLOSED</span></span>
+</div>
+<div class="topbar-right">
+<span id="updated" class="meta">not loaded</span>
+<button id="refresh" class="quiet" type="button">Refresh</button>
+<button id="lock" class="quiet" type="button">Lock</button>
+</div>
+</header>
+
+<main class="main" id="main" tabindex="-1">
+
+<!-- Overview ------------------------------------------------------------ -->
+<section class="panel" id="panel-overview" aria-labelledby="h-overview" hidden>
+<div class="panel-head">
+<h2 id="h-overview">Overview</h2>
+<p class="muted">Three questions, in the order they matter: is the instrument measuring, is anything
+waiting on you, and is the evidence it produced readable afterwards.</p>
+<p id="state-overview" class="panel-state"></p>
+</div>
+
+<h3>Is it measuring?</h3>
+<div class="cards">
+<div class="card" id="ov-window"><span class="label">window</span><span class="value" id="ov-window-value">unobserved</span><span class="note" id="ov-window-note"></span></div>
+<div class="card" id="ov-modes"><span class="label">modes covered</span><span class="value with-unit" id="ov-modes-value">unobserved</span><span class="note" id="ov-modes-note"></span></div>
+<div class="card" id="ov-running"><span class="label">active sessions</span><span class="value" id="ov-running-value">unobserved</span></div>
+<div class="card" id="ov-provenance"><span class="label">produced by</span><span class="value with-unit num" id="ov-sha">unobserved</span><span class="note" id="ov-version"></span></div>
+</div>
+
+<h3>Is anything waiting on you?</h3>
+<div class="cards">
+<div class="card" id="ov-pending"><span class="label">pending requests</span><span class="value" id="ov-pending-value">unobserved</span></div>
+</div>
+<div id="ov-requests" class="table-host"></div>
+
+<h3>Is the evidence readable?</h3>
+<div class="cards">
+<div class="card" id="ov-writer"><span class="label">rows our writer dropped</span><span class="value" id="ov-writer-value">unobserved</span><span class="note">A dropped bucket is a hole treated as unobserved; a dropped ledger row hides a deficit, so it vetoes the verdict.</span></div>
+<div class="card" id="ov-ring"><span class="label">ring drops</span><span class="value" id="ov-ring-value">unobserved</span></div>
+<div class="card" id="ov-rxq"><span class="label">kernel queue drops</span><span class="value" id="ov-rxq-value">unobserved</span></div>
+<div class="card" id="ov-errors"><span class="label">write errors</span><span class="value" id="ov-errors-value">unobserved</span><span class="note" id="ov-errors-note"></span></div>
+</div>
 </section>
 
-<section>
-<h2>Admission</h2>
-<div class="cards">
-<div class="card"><span class="label">state</span><span id="admission-state" class="value">unobserved</span></div>
-<div class="card"><span class="label">grant</span><span id="admission-grant" class="value">unobserved</span></div>
-<div class="card"><span class="label">active sessions</span><span id="admission-sessions" class="value">unobserved</span></div>
-<div class="card"><span class="label">pending requests</span><span id="admission-pending" class="value">unobserved</span></div>
+<!-- Admission ----------------------------------------------------------- -->
+<section class="panel" id="panel-admission" aria-labelledby="h-admission" hidden>
+<div class="panel-head">
+<h2 id="h-admission">Admission</h2>
+<p class="muted">Nothing is measured until a window is open. A window is capped by mode, session count,
+byte budget and time, and it ends by itself. It also ends if the pod restarts, so arm after the last
+deploy rather than before it.</p>
+<p id="state-admission" class="panel-state"></p>
 </div>
-<h3>Arm a measurement window</h3>
-<p class="muted">
-Nothing is measured until a window is open. A window is capped by mode, session count, byte budget and
-time, and it ends by itself. It also ends if the pod restarts &mdash; so arm after the last deploy, not
-before it.
-</p>
-<p class="muted">
-A mode that is not implemented is shown unchecked with its reason. Arming it would open a window that
-measures nothing, which is worse than a window that says so.
-</p>
-<div id="arm-modes" class="arm-grid"></div>
-<div class="row">
-<label for="arm-ttl">ttl (seconds)</label>
-<input id="arm-ttl" type="number" min="60" max="86400" step="60" value="3600">
-<label for="arm-sessions">max sessions</label>
-<input id="arm-sessions" type="number" min="1" max="32" step="1" value="4">
-<label for="arm-bytes">byte budget</label>
-<input id="arm-bytes" type="number" min="1000000" step="1000000" value="500000000">
-<button id="arm" type="button">Arm</button>
-<button id="disarm" type="button">Disarm</button>
+
+<div class="form-grid">
+<div class="field">
+<span class="label" id="preset-label">Preset</span>
+<div class="presets" id="presets" role="group" aria-labelledby="preset-label"></div>
+<span class="hint">A preset only fills in the modes below. Changing them makes this <strong id="arm-mode-label">Custom</strong>.</span>
 </div>
-<p id="arm-result" class="status" role="status" aria-live="polite"></p>
-<h3>Grants</h3>
+
+<div class="field">
+<span class="label" id="modes-label">Modes</span>
+<div class="arm-grid" id="arm-modes" role="group" aria-labelledby="modes-label"></div>
+<span class="hint">A mode with nothing behind it is disabled and says <em>measures nothing</em>. Arming it would open a window that produces no evidence, which reads as a healthy line.</span>
+</div>
+
+<div class="row-of-inputs">
+<div class="field"><label for="arm-ttl">ttl (seconds)</label><input id="arm-ttl" type="number" min="60" max="86400" step="60" value="3600"></div>
+<div class="field"><label for="arm-sessions">max sessions</label><input id="arm-sessions" type="number" min="1" max="32" step="1" value="4"></div>
+<div class="field"><label for="arm-bytes">byte budget</label><input id="arm-bytes" type="number" min="1000000" step="1000000" value="500000000"></div>
+</div>
+
+<div class="form-actions">
+<button id="arm" class="primary" type="button">Arm window</button>
+<button id="disarm" class="quiet" type="button">Disarm</button>
+</div>
+<p id="arm-result" class="panel-state"></p>
+</div>
+
+<h3>Current grant</h3>
+<p id="grant-now" class="muted">unobserved</p>
+<h3>Grant history</h3>
 <div id="grant-history" class="table-host"></div>
 </section>
 
-<section>
-<h2>Requests</h2>
+<!-- Requests ------------------------------------------------------------ -->
+<section class="panel" id="panel-requests" aria-labelledby="h-requests" hidden>
+<div class="panel-head">
+<h2 id="h-requests">Requests</h2>
+<p class="muted">A device asks for a window. Approving one starts a capture; a request that is not
+answered within a minute expires and has to be repeated.</p>
+<p id="state-requests" class="panel-state"></p>
+</div>
 <div id="requests" class="table-host"></div>
 </section>
 
-<section>
-<h2>Clients</h2>
-<div class="row">
-<label for="new-label">label</label>
-<input id="new-label" type="text" placeholder="laptop">
-<label for="new-scope">scope</label>
+<!-- Sessions ------------------------------------------------------------ -->
+<section class="panel" id="panel-sessions" aria-labelledby="h-sessions" hidden>
+<div class="panel-head">
+<h2 id="h-sessions">Sessions</h2>
+<p class="muted">Choose a session to read its per-mode dashboard and the report you can hand to an ISP.
+A mode that did not run says <strong>not measured</strong>: never a tick and never a zero.</p>
+<p id="state-sessions" class="panel-state"></p>
+</div>
+<div id="sessions" class="table-host"></div>
+
+<h3 id="report-caption">Run report</h3>
+<p class="muted">Rebuilt from the stored evidence, so it can be re-read without the client that produced
+it. Missing intervals and units are stated; a figure that was not observed is the word, not a zero.</p>
+<div class="report-actions">
+<button id="report-csv" class="quiet" type="button" hidden>Download CSV</button>
+</div>
+<pre id="report" class="report">Choose a session above and press report.</pre>
+
+<h3>Per-mode dashboard</h3>
+<div id="dashboard" class="cards-host"></div>
+</section>
+
+<!-- Clients ------------------------------------------------------------- -->
+<section class="panel" id="panel-clients" aria-labelledby="h-clients" hidden>
+<div class="panel-head">
+<h2 id="h-clients">Clients</h2>
+<p class="muted">A device token can request a window. An admin token can also arm, approve and rotate.
+A token is shown once, when it is created: the server keeps a hash and cannot recover it.</p>
+<p id="state-clients" class="panel-state"></p>
+</div>
+<div class="row-of-inputs">
+<div class="field"><label for="new-label">label</label><input id="new-label" type="text" placeholder="laptop"></div>
+<div class="field"><label for="new-scope">scope</label>
 <select id="new-scope">
 <option value="request">request (device)</option>
 <option value="admin">admin</option>
-</select>
-<button id="create-client" type="button">Create</button>
+</select></div>
+<div class="field"><button id="create-client" type="button">Create token</button></div>
 </div>
 <p id="new-token-wrap" hidden>
-<span class="label">token (shown once)</span>
+<span class="label">token (shown once, copy it now)</span>
 <code id="new-token" class="token"></code>
 </p>
 <div id="clients" class="table-host"></div>
 </section>
 
-<section>
-<h2>Sessions</h2>
-<div id="sessions" class="table-host"></div>
-<h3 id="report-caption">Run report</h3>
-<p class="muted">
-The document an ISP ticket attaches, rebuilt from the stored evidence. <strong>Not measured</strong>
-appears in words: a mode that did not run is never shown as a tick or a zero.
-</p>
-<div class="row">
-<button id="report-csv" type="button" hidden>Download CSV</button>
+<!-- Retention ----------------------------------------------------------- -->
+<section class="panel" id="panel-retention" aria-labelledby="h-retention" hidden>
+<div class="panel-head">
+<h2 id="h-retention">Retention</h2>
+<p class="muted">Usage, and a preview of what a prune would remove. The preview deletes nothing; the
+prune needs the word below typed into the box, and the server checks it too.</p>
+<p id="state-retention" class="panel-state"></p>
 </div>
-<pre id="report" class="report">Choose a session above and press report.</pre>
-<h3>Per-mode dashboard</h3>
-<p class="muted">A mode that was off says <strong>not measured</strong> in words. It is never a tick and never a zero.</p>
-<div id="dashboard" class="cards-host"></div>
-</section>
-
-<section>
-<h2>Retention</h2>
-<p class="muted">
-Usage and a preview of what a prune would remove. The preview deletes nothing; the prune needs the
-word below typed into the box, and the server checks it too.
-</p>
 <div class="cards">
-<div class="card"><span class="label">live data</span><span id="ret-live" class="value">unobserved</span></div>
-<div class="card"><span class="label">cap</span><span id="ret-cap" class="value">unobserved</span></div>
-<div class="card"><span class="label">over cap by</span><span id="ret-over" class="value">unobserved</span></div>
-<div class="card"><span class="label">sessions past the age limit</span><span id="ret-age" class="value">unobserved</span></div>
+<div class="card"><span class="label">live data</span><span class="value with-unit num" id="ret-live">unobserved</span></div>
+<div class="card"><span class="label">cap</span><span class="value with-unit num" id="ret-cap">unobserved</span></div>
+<div class="card"><span class="label">over cap by</span><span class="value with-unit num" id="ret-over">unobserved</span></div>
+<div class="card"><span class="label">sessions past the age limit</span><span class="value num" id="ret-age">unobserved</span></div>
 </div>
-<div class="row">
-<label for="ret-confirm">type <code>prune</code> to confirm</label>
-<input id="ret-confirm" type="text" autocomplete="off" placeholder="prune">
-<button id="ret-prune" type="button">Prune now</button>
+<div class="row-of-inputs">
+<div class="field"><label for="ret-confirm">type prune to confirm</label><input id="ret-confirm" type="text" autocomplete="off" placeholder="prune"></div>
+<div class="field"><button id="ret-prune" class="danger" type="button">Prune</button></div>
 </div>
-<p id="ret-result" class="muted"></p>
+<p id="ret-result" class="panel-state"></p>
 </section>
 
-<section>
-<h2>Audit</h2>
-<p class="muted">Append-only. This screen has no write path.</p>
+<!-- Audit --------------------------------------------------------------- -->
+<section class="panel" id="panel-audit" aria-labelledby="h-audit" hidden>
+<div class="panel-head">
+<h2 id="h-audit">Audit</h2>
+<p class="muted">Every privileged action, newest first, append-only. Values that look like credentials
+are redacted before they are stored.</p>
+<p id="state-audit" class="panel-state"></p>
+</div>
 <div id="audit" class="table-host"></div>
 </section>
 
+</main>
+</div>
 <script src="/static/console.js"></script>
 </body>
 </html>

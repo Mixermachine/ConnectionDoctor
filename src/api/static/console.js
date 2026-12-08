@@ -1,20 +1,47 @@
 /* ConnectionDoctor admin console.
  *
- * No cookies, no server session, no third-party origins. The admin token lives in sessionStorage and
- * is sent as a Bearer header, which is the only reason this file exists: the CSP forbids inline
- * script, so the page can carry no behaviour of its own.
+ * No cookies, no server session, no third-party origins, no framework. The admin token lives in
+ * sessionStorage and travels as a Bearer header -- never in a URL, where it would land in a proxy log.
  *
- * Two rules the UI follows, because the instrument must not overstate:
- *   - a value the server did not report renders as `unobserved`, never as 0 or "ok";
- *   - a refusal shows the server's own `code`, so a 403 and a 409 are not collapsed into "error".
+ * Three rules the UI follows, because the instrument must not overstate:
+ *   - a value the server did not report renders as the word `unobserved`, never as 0 and never a tick;
+ *   - a refusal shows the server's own `code`, so a 403 and a 409 are not collapsed into "error";
+ *   - every section owns its own loading / refusal / updated state, so one failing endpoint cannot
+ *     blank the others into an apparent zero.
  */
 'use strict';
 
 const TOKEN_KEY = 'cd_admin_token';
 const el = (id) => document.getElementById(id);
 
+const SECTIONS = ['overview', 'admission', 'requests', 'sessions', 'clients', 'retention', 'audit'];
+const DEFAULT_SECTION = 'overview';
+
+/* Per-section state. Kept apart on purpose: a failure is a fact about one endpoint. */
+const state = {};
+SECTIONS.forEach((name) => {
+  state[name] = { loading: false, error: null, updatedAt: null, data: null };
+});
+
+let MODES = null; /* {modes: [...], presets: {...}} from the server, never hard-coded here */
+let SELECTED_SESSION = null;
+
 function token() {
   return sessionStorage.getItem(TOKEN_KEY) || '';
+}
+
+/* -- plumbing ------------------------------------------------------------- */
+function announce(message) {
+  /* The one live region on the page. Transitions and refusals only -- not every refresh. */
+  const node = el('announcer');
+  node.textContent = '';
+  if (message) window.setTimeout(() => { node.textContent = message; }, 30);
+}
+
+function stamp() {
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  return pad(now.getHours()) + ':' + pad(now.getMinutes()) + ':' + pad(now.getSeconds());
 }
 
 async function api(path, options = {}) {
@@ -43,16 +70,61 @@ async function api(path, options = {}) {
   return body;
 }
 
-function setStatus(message, isError) {
-  const node = el('status');
-  node.textContent = message || '';
-  node.className = isError ? 'status error' : 'status';
+async function textResponse(path) {
+  const headers = {};
+  if (token()) headers.Authorization = 'Bearer ' + token();
+  const response = await fetch(path, { headers });
+  if (!response.ok) {
+    const error = new Error('HTTP ' + response.status);
+    error.status = response.status;
+    error.code = 'http_' + response.status;
+    throw error;
+  }
+  return response.text();
+}
+
+function show(value) {
+  return value === null || value === undefined ? 'unobserved' : String(value);
+}
+
+function bytes(value) {
+  if (value === null || value === undefined) return 'unobserved';
+  const n = Number(value);
+  if (!isFinite(n)) return 'unobserved';
+  if (n >= 1024 ** 3) return (n / 1024 ** 3).toFixed(2) + ' GiB';
+  if (n >= 1024 ** 2) return (n / 1024 ** 2).toFixed(1) + ' MiB';
+  if (n >= 1024) return (n / 1024).toFixed(1) + ' KiB';
+  return n + ' B';
+}
+
+function duration(seconds) {
+  if (seconds === null || seconds === undefined) return 'unobserved';
+  const s = Math.max(0, Math.round(Number(seconds)));
+  if (!isFinite(s)) return 'unobserved';
+  if (s < 60) return s + ' s';
+  if (s < 3600) return Math.floor(s / 60) + ' min ' + (s % 60) + ' s';
+  return Math.floor(s / 3600) + ' h ' + Math.floor((s % 3600) / 60) + ' min';
+}
+
+function setState(section, patch) {
+  Object.assign(state[section], patch);
+  renderStateLine(section);
+}
+
+function renderStateLine(section) {
+  const node = el('state-' + section);
+  if (!node) return;
+  const s = state[section];
+  let text = '';
+  if (s.loading) text = 'loading…';
+  else if (s.error) text = 'refused: ' + s.error.code + ' (' + s.error.message + ')';
+  else if (s.updatedAt) text = 'updated ' + s.updatedAt;
+  node.textContent = text;
+  node.setAttribute('data-error', s.error ? 'true' : 'false');
 }
 
 function cell(row, value) {
   const td = document.createElement('td');
-  /* A value may be a node. It never carries HTML: everything is built with createElement and
-     textContent, so a device label cannot become markup. */
   if (value && typeof value === 'object' && value.nodeType === 1) {
     td.appendChild(value);
   } else {
@@ -80,7 +152,7 @@ function actions(pairs) {
   return host;
 }
 
-function table(container, columns, rows, emptyText) {
+function table(container, columns, rows, emptyText, numericColumns) {
   container.textContent = '';
   if (!rows.length) {
     const p = document.createElement('p');
@@ -89,50 +161,256 @@ function table(container, columns, rows, emptyText) {
     container.appendChild(p);
     return;
   }
-  const table_ = document.createElement('table');
+  const numeric = new Set(numericColumns || []);
+  const node = document.createElement('table');
   const head = document.createElement('tr');
-  columns.forEach((name) => {
+  columns.forEach((name, index) => {
     const th = document.createElement('th');
     th.textContent = name;
+    if (numeric.has(index)) th.className = 'num';
     head.appendChild(th);
   });
-  table_.appendChild(head);
+  node.appendChild(head);
   rows.forEach((values) => {
     const tr = document.createElement('tr');
-    values.forEach((value) => cell(tr, value));
-    table_.appendChild(tr);
+    values.forEach((value, index) => {
+      const td = cell(tr, value);
+      if (numeric.has(index) && !(value && value.nodeType === 1)) td.classList.add('num');
+    });
+    node.appendChild(tr);
   });
-  container.appendChild(table_);
+  container.appendChild(node);
 }
 
-/* -- overview ------------------------------------------------------------- */
+function fill(id, text) {
+  const node = el(id);
+  if (node) node.textContent = text === null || text === undefined ? 'unobserved' : String(text);
+}
+
+/* -- access gate ---------------------------------------------------------- */
+function showAccess(message, isError) {
+  el('app').hidden = true;
+  el('access').hidden = false;
+  el('forget-token').hidden = !token();
+  const node = el('access-status');
+  node.textContent = message || '';
+  node.setAttribute('data-error', isError ? 'true' : 'false');
+  if (message) announce(message);
+  el('token').focus();
+}
+
+function showApp() {
+  el('access').hidden = true;
+  el('app').hidden = false;
+}
+
+async function unlock() {
+  const value = el('token').value.trim();
+  if (!value) {
+    showAccess('Enter the admin token.', true);
+    return;
+  }
+  sessionStorage.setItem(TOKEN_KEY, value);
+  try {
+    /* Prove the token against the server before showing the shell: a page that renders an empty
+       console because the token is wrong is worse than being told it is wrong. */
+    await api('/api/admin/status');
+  } catch (err) {
+    sessionStorage.removeItem(TOKEN_KEY);
+    showAccess(err.status === 401 ? 'That token was not accepted.' : 'Refused: ' + err.code, true);
+    return;
+  }
+  el('access-status').textContent = '';
+  showApp();
+  announce('Console unlocked');
+  await refreshAll();
+}
+
+function lock() {
+  sessionStorage.removeItem(TOKEN_KEY);
+  el('token').value = '';
+  SECTIONS.forEach((name) => {
+    Object.assign(state[name], { loading: false, error: null, updatedAt: null, data: null });
+  });
+  el('new-token-wrap').hidden = true;
+  const hash = window.location.hash;
+  if (hash) history.replaceState(null, '', window.location.pathname);
+  showAccess('Locked. The token was cleared from this tab.', false);
+  announce('Console locked');
+}
+
+function forget() {
+  sessionStorage.removeItem(TOKEN_KEY);
+  el('token').value = '';
+  showAccess('Token forgotten.', false);
+}
+
+/* -- router --------------------------------------------------------------- */
+function currentSection() {
+  const name = (window.location.hash || '').replace('#', '');
+  return SECTIONS.indexOf(name) >= 0 ? name : DEFAULT_SECTION;
+}
+
+function renderNav(active) {
+  document.querySelectorAll('.nav-item').forEach((link) => {
+    const target = link.getAttribute('href').replace('#', '');
+    if (target === active) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
+  });
+  SECTIONS.forEach((name) => {
+    const panel = el('panel-' + name);
+    if (panel) panel.hidden = name !== active;
+  });
+}
+
+async function route(options = {}) {
+  const section = currentSection();
+  renderNav(section);
+  closeDrawer();
+  const heading = el('h-' + section);
+  if (heading && !options.silentFocus) heading.focus({ preventScroll: true });
+  await loadSection(section);
+}
+
+/* -- loaders: one per section, independent --------------------------------- */
+async function loadSection(name) {
+  const loaders = {
+    overview: loadOverview,
+    admission: loadAdmission,
+    requests: loadRequests,
+    sessions: loadSessions,
+    clients: loadClients,
+    retention: loadRetention,
+    audit: loadAudit,
+  };
+  const loader = loaders[name];
+  if (!loader) return;
+  setState(name, { loading: true, error: null });
+  try {
+    await loader();
+    setState(name, { loading: false, error: null, updatedAt: stamp() });
+  } catch (err) {
+    /* The section that failed says so. Nothing else is cleared. */
+    setState(name, { loading: false, error: err });
+  }
+}
+
+async function refreshAll() {
+  await Promise.allSettled(SECTIONS.map((name) => loadSection(name)));
+  fill('updated', 'updated ' + stamp());
+}
+
+/* -- Overview ------------------------------------------------------------- */
 async function loadOverview() {
   const [status, grants] = await Promise.all([api('/api/admin/status'), api('/api/admin/grants')]);
-  el('admission-state').textContent = status.state || 'unobserved';
-  el('admission-grant').textContent = status.grant
-    ? status.grant.grant_id + ' (' + status.grant.remaining_s + ' s left)'
-    : 'no grant';
-  el('admission-sessions').textContent = String(status.active_sessions);
-  el('admission-pending').textContent = String(status.pending_requests);
-  const history = grants.history || [];
-  table(
-    el('grant-history'),
-    ['grant', 'sessions', 'first', 'last'],
-    history.map((g) => [g.grant_id, g.sessions, g.first_started_at, g.last_started_at]),
-    'No grant has produced a session yet.'
-  );
+
+  const chip = el('admission-chip');
+  const armed = status.state === 'armed';
+  chip.setAttribute('data-state', status.state || 'closed');
+  fill('admission-chip-text', armed ? 'ARMED' : String(status.state || 'closed').toUpperCase());
+
+  if (armed && status.grant) {
+    fill('ov-window-value', 'ARMED');
+    fill('ov-window-note', 'ends in ' + duration(status.grant.remaining_s) + ' — grant ' + show(status.grant.grant_id).slice(0, 12));
+    fill('ov-modes-value', (status.grant.allowed_modes || []).join(', ') || 'unobserved');
+    fill('ov-modes-note', 'max ' + show(status.grant.max_sessions) + ' session(s), ' + bytes(status.grant.byte_budget) + ' budget');
+  } else {
+    fill('ov-window-value', 'CLOSED');
+    fill('ov-window-note', 'Nothing is being measured. Arm a window in Admission.');
+    fill('ov-modes-value', 'unobserved');
+    fill('ov-modes-note', 'no window is open');
+  }
+  el('ov-window').setAttribute('data-unknown', 'false');
+  el('ov-modes').setAttribute('data-unknown', 'false');
+
+  fill('ov-running-value', status.active_sessions === undefined ? 'unobserved' : status.active_sessions);
+  fill('ov-pending-value', status.pending_requests === undefined ? 'unobserved' : status.pending_requests);
+  updateCounts(status.pending_requests, status.active_sessions);
+
+  await loadServer();
+  await loadOverviewRequests();
+
+  state.overview.data = { status, grants };
 }
 
-/* -- arming ---------------------------------------------------------------
- * The window is the only thing that lets the instrument measure, and it must be openable from here:
- * the CLI route needs a bootstrap token the server keeps as a hash, so a page is the difference between
- * working and not working.
- */
-async function loadModes() {
-  const body = await api('/api/admin/modes');
+async function loadServer() {
+  try {
+    const server = await api('/api/admin/server');
+    fill('ov-sha', show(server.build_sha).slice(0, 7));
+    el('ov-sha').setAttribute('title', show(server.build_sha));
+    fill('ov-version', 'version ' + show(server.version) + ' · admission ' + show(server.admission_state));
+  } catch (err) {
+    fill('ov-sha', 'unobserved');
+    fill('ov-version', 'server view refused: ' + err.code);
+  }
+}
+
+async function loadOverviewRequests() {
+  try {
+    const body = await api('/api/admin/requests');
+    const rows = body.requests || [];
+    table(el('ov-requests'), ['id', 'device', 'modes', 'state'],
+      rows.slice(0, 5).map((r) => [r.request_id, r.device_label, (r.modes || []).join(','), r.state]),
+      'Nothing is waiting on you.', []);
+  } catch (err) {
+    el('ov-requests').textContent = 'requests refused: ' + err.code;
+  }
+}
+
+function updateCounts(pending, active) {
+  const p = el('count-requests');
+  const s = el('count-sessions');
+  if (p) {
+    p.textContent = show(pending === undefined ? null : pending);
+    p.parentElement.setAttribute('data-new', pending > 0 ? 'true' : 'false');
+    p.parentElement.setAttribute('aria-label', 'Requests, ' + show(pending) + ' pending');
+  }
+  if (s) {
+    s.textContent = show(active === undefined ? null : active);
+    s.parentElement.setAttribute('aria-label', 'Sessions, ' + show(active) + ' active');
+  }
+}
+
+/* -- Admission ------------------------------------------------------------ */
+async function loadAdmission() {
+  if (!MODES) MODES = await api('/api/admin/modes');
+  renderPresets();
+  renderModes();
+
+  const status = await api('/api/admin/status');
+  if (status.state === 'armed' && status.grant) {
+    fill('grant-now', 'armed · ' + duration(status.grant.remaining_s) + ' left · grant ' +
+      status.grant.grant_id + ' · modes ' + (status.grant.allowed_modes || []).join(', '));
+  } else {
+    fill('grant-now', 'no grant: ' + show(status.state));
+  }
+
+  const grants = await api('/api/admin/grants');
+  const history = grants.history || [];
+  table(el('grant-history'), ['grant', 'sessions', 'first', 'last'],
+    history.map((g) => [g.grant_id, g.sessions, g.first_started_at, g.last_started_at]),
+    'No grant has produced a session yet.', [1]);
+}
+
+function renderPresets() {
+  const host = el('presets');
+  host.textContent = '';
+  const names = Object.keys((MODES && MODES.presets) || {});
+  if (!names.length) {
+    host.textContent = 'no presets reported by the server';
+    return;
+  }
+  names.forEach((name) => {
+    const node = button(name, { 'data-preset': name, 'aria-pressed': 'false' });
+    host.appendChild(node);
+  });
+}
+
+function renderModes() {
   const host = el('arm-modes');
   host.textContent = '';
-  (body.modes || []).forEach((mode) => {
+  const modes = (MODES && MODES.modes) || [];
+  modes.forEach((mode) => {
     const label = document.createElement('label');
     label.className = mode.implemented ? 'mode' : 'mode unimplemented';
 
@@ -141,17 +419,21 @@ async function loadModes() {
     box.value = mode.name;
     box.id = 'mode-' + mode.name;
     box.checked = mode.implemented;
-    /* An unimplemented mode stays selectable but is not selected by default, and it says what it is. */
+    /* Disabled, not merely unchecked: an unchecked box invites the click that arms a window
+       measuring nothing. */
+    box.disabled = !mode.implemented;
+    box.addEventListener('change', markCustom);
     label.appendChild(box);
 
-    const text = document.createElement('span');
-    text.textContent = mode.name;
-    label.appendChild(text);
+    const name = document.createElement('span');
+    name.className = 'name';
+    name.textContent = mode.name;
+    label.appendChild(name);
 
     if (!mode.implemented) {
       const why = document.createElement('span');
       why.className = 'reason';
-      why.textContent = mode.note;
+      why.textContent = 'measures nothing — ' + mode.note;
       label.appendChild(why);
     }
     host.appendChild(label);
@@ -165,10 +447,29 @@ function selectedModes() {
     .map((box) => box.value);
 }
 
+function applyPreset(name) {
+  const preset = (MODES && MODES.presets && MODES.presets[name]) || [];
+  document.querySelectorAll('#arm-modes input[type=checkbox]').forEach((box) => {
+    const mode = ((MODES && MODES.modes) || []).find((m) => m.name === box.value);
+    box.checked = !!mode && mode.implemented && preset.indexOf(box.value) >= 0;
+  });
+  document.querySelectorAll('#presets button').forEach((node) => {
+    node.setAttribute('aria-pressed', node.getAttribute('data-preset') === name ? 'true' : 'false');
+  });
+  fill('arm-mode-label', name);
+}
+
+function markCustom() {
+  document.querySelectorAll('#presets button').forEach((node) => {
+    node.setAttribute('aria-pressed', 'false');
+  });
+  fill('arm-mode-label', 'Custom');
+}
+
 async function arm() {
   const modes = selectedModes();
   if (!modes.length) {
-    setArm('select at least one mode; a window with no modes cannot measure anything', true);
+    setArm('Select at least one mode: a window with no modes cannot measure anything.', true);
     return;
   }
   try {
@@ -181,46 +482,52 @@ async function arm() {
         byte_budget: Number(el('arm-bytes').value) || 500000000,
       },
     });
-    setArm('armed ' + body.grant.grant_id + ' for ' + body.grant.ttl_s + ' s, modes ' +
-      (modes.join(', ')), false);
+    setArm('Armed ' + body.grant.grant_id + ' for ' + duration(body.grant.ttl_s) +
+      ', modes ' + modes.join(', '), false);
+    announce('Window armed');
   } catch (err) {
-    setArm('arm refused: ' + err.code + ' (' + err.message + ')', true);
+    setArm('Arm refused: ' + err.code + ' (' + err.message + ')', true);
   }
   await loadOverview();
+  await loadAdmission();
 }
 
-async function disarmConfirm() {
+async function disarmWindow() {
   try {
     await api('/api/admin/disarm', { method: 'POST', body: {} });
-    setArm('disarmed: no window is open, so nothing will be measured', false);
+    setArm('Disarmed: no window is open, so nothing will be measured.', false);
+    announce('Window disarmed');
   } catch (err) {
-    setArm('disarm refused: ' + err.code + ' (' + err.message + ')', true);
+    setArm('Disarm refused: ' + err.code + ' (' + err.message + ')', true);
   }
   await loadOverview();
+  await loadAdmission();
 }
 
 function setArm(message, isError) {
   const node = el('arm-result');
   node.textContent = message || '';
-  node.className = isError ? 'status error' : 'status';
+  node.setAttribute('data-error', isError ? 'true' : 'false');
+  announce(message);
 }
 
-/* -- requests ------------------------------------------------------------- */
+/* -- Requests ------------------------------------------------------------- */
 async function loadRequests() {
   const body = await api('/api/admin/requests');
   const rows = body.requests || [];
   table(
     el('requests'),
     ['id', 'device', 'modes', 'duration', 'bytes', 'state', ''],
-    rows.map((r) => [r.request_id, r.device_label, (r.modes || []).join(','), r.duration_s,
-      r.bytes_estimate, r.state,
+    rows.map((r) => [r.request_id, r.device_label, (r.modes || []).join(','),
+      duration(r.duration_s), bytes(r.bytes_estimate), r.state,
       actions([
         button('approve', { 'data-request': r.request_id, 'data-action': 'approve',
           'aria-label': 'approve request ' + r.request_id }),
         button('deny', { 'data-request': r.request_id, 'data-action': 'deny',
           'aria-label': 'deny request ' + r.request_id }),
       ])]),
-    'No session requests are pending.'
+    'No session requests are pending. A device asks for a window and it appears here for a minute.',
+    [3, 4]
   );
 }
 
@@ -228,14 +535,15 @@ async function decide(requestId, action) {
   try {
     await api('/api/admin/requests/' + encodeURIComponent(requestId) + '/' + action,
       { method: 'POST', body: {} });
-    setStatus(action + ' accepted for ' + requestId, false);
+    announce(action + ' accepted for request ' + requestId);
   } catch (err) {
-    setStatus(action + ' refused: ' + err.code + ' (' + err.message + ')', true);
+    announce(action + ' refused: ' + err.code);
   }
-  await refresh();
+  await loadSection('requests');
+  await loadSection('overview');
 }
 
-/* -- clients -------------------------------------------------------------- */
+/* -- Clients -------------------------------------------------------------- */
 async function loadClients() {
   const body = await api('/api/admin/clients');
   const rows = body.clients || [];
@@ -251,7 +559,7 @@ async function loadClients() {
         button('delete', { 'data-client': c.client_id, 'data-action': 'delete',
           'aria-label': 'delete client ' + c.label }),
       ])]),
-    'No client tokens exist.'
+    'No client tokens exist.', []
   );
 }
 
@@ -259,19 +567,18 @@ async function createClient() {
   const label = el('new-label').value.trim();
   const scope = el('new-scope').value;
   if (!label) {
-    setStatus('a label is required', true);
+    announce('A label is required');
     return;
   }
   try {
     const body = await api('/api/admin/clients', { method: 'POST', body: { label, scope } });
-    /* Shown once, and only here: the server stores a hash, so it cannot be recovered later. */
     el('new-token').textContent = body.token;
     el('new-token-wrap').hidden = false;
-    setStatus('created ' + label + ' — copy the token now, it is not recoverable', false);
+    announce('Created ' + label + '. The token is shown once.');
   } catch (err) {
-    setStatus('create refused: ' + err.code + ' (' + err.message + ')', true);
+    announce('Create refused: ' + err.code);
   }
-  await loadClients();
+  await loadSection('clients');
 }
 
 async function clientAction(clientId, action) {
@@ -281,14 +588,14 @@ async function clientAction(clientId, action) {
     } else {
       await api('/api/admin/clients/' + clientId + '/' + action, { method: 'POST', body: {} });
     }
-    setStatus(action + ' applied to client ' + clientId, false);
+    announce(action + ' applied to client ' + clientId);
   } catch (err) {
-    setStatus(action + ' refused: ' + err.code + ' (' + err.message + ')', true);
+    announce(action + ' refused: ' + err.code);
   }
-  await loadClients();
+  await loadSection('clients');
 }
 
-/* -- sessions + per-mode dashboard ---------------------------------------- */
+/* -- Sessions, dashboard and report --------------------------------------- */
 async function loadSessions() {
   const body = await api('/api/admin/sessions?limit=20');
   const rows = body.sessions || [];
@@ -303,19 +610,23 @@ async function loadSessions() {
         button('report', { 'data-session': r.session_id, 'data-action': 'report',
           'aria-label': 'run report for session ' + r.session_id }),
       ])]),
-    'No sessions have been recorded.'
+    'No sessions have been recorded. Arm a window, then run the client.',
+    []
   );
+  if (SELECTED_SESSION) await loadDashboard(SELECTED_SESSION);
 }
 
 async function loadDashboard(sessionId) {
+  SELECTED_SESSION = sessionId;
   const body = await api('/api/admin/sessions/' + sessionId + '/dashboard');
   const host = el('dashboard');
   host.textContent = '';
 
   const summary = document.createElement('p');
   summary.className = 'muted';
-  summary.textContent = 'measured: ' + (body.modes_measured.join(', ') || 'none') +
-    ' | not measured: ' + (body.modes_not_measured.map((m) => m.mode).join(', ') || 'none');
+  summary.textContent = 'session ' + sessionId + ' · measured: ' +
+    (body.modes_measured.join(', ') || 'none') + ' · not measured: ' +
+    (body.modes_not_measured.map((m) => m.mode).join(', ') || 'none');
   host.appendChild(summary);
 
   const cards = document.createElement('div');
@@ -345,11 +656,11 @@ async function loadDashboard(sessionId) {
     Object.keys(card.families).forEach((family) => {
       const row = card.families[family];
       const line = document.createElement('span');
-      line.className = 'family';
-      line.textContent = family + ': rx ' + show(row.rx) +
-        ' | not arrived ' + show(row.not_arrived) +
-        ' | jitter ' + show(row.jitter_p50_ms) +
-        ' | max gap ' + show(row.max_gap_ms);
+      line.className = 'family num';
+      line.textContent = family + '  rx ' + show(row.rx) +
+        '  ·  not arrived ' + show(row.not_arrived) +
+        '  ·  jitter ' + show(row.jitter_p50_ms) + ' ms' +
+        '  ·  max gap ' + show(row.max_gap_ms) + ' ms';
       box.appendChild(line);
     });
 
@@ -379,158 +690,129 @@ async function loadDashboard(sessionId) {
 }
 
 async function loadReport(sessionId) {
+  SELECTED_SESSION = sessionId;
   const host = el('report');
   host.textContent = 'loading…';
   el('report-csv').hidden = true;
   try {
-    /* Plain fetch, not api(): this endpoint returns markdown with a download disposition, and a JSON
-       helper would call that "not JSON" and lose the document. */
-    const headers = {};
-    if (token()) headers.Authorization = 'Bearer ' + token();
-    const response = await fetch('/api/admin/sessions/' + sessionId + '/stall-timeline', { headers });
-    if (!response.ok) {
-      host.textContent = 'report unavailable: HTTP ' + response.status;
-      return;
-    }
-    host.textContent = await response.text();
+    host.textContent = await textResponse('/api/admin/sessions/' + sessionId + '/stall-timeline');
     el('report-csv').hidden = false;
     el('report-csv').setAttribute('data-session', sessionId);
-    el('report-caption').textContent = 'session ' + sessionId;
+    fill('report-caption', 'Run report — session ' + sessionId);
+    announce('Report loaded for session ' + sessionId);
   } catch (err) {
-    host.textContent = 'report unavailable: ' + err.message;
+    host.textContent = 'report unavailable: ' + err.code;
   }
 }
 
 async function downloadCsv(sessionId) {
-  const headers = {};
-  if (token()) headers.Authorization = 'Bearer ' + token();
-  const response = await fetch('/api/admin/sessions/' + sessionId + '/export.csv', { headers });
-  if (!response.ok) {
-    setStatus('csv unavailable: HTTP ' + response.status, true);
-    return;
+  try {
+    const headers = {};
+    if (token()) headers.Authorization = 'Bearer ' + token();
+    const response = await fetch('/api/admin/sessions/' + sessionId + '/export.csv', { headers });
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'session-' + sessionId + '.csv';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  } catch (err) {
+    announce('CSV unavailable: ' + err.message);
   }
-  const blob = await response.blob();
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = 'session-' + sessionId + '.csv';
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
 }
 
-function show(value) {
-  return value === null || value === undefined ? 'unobserved' : String(value);
-}
-
-/* -- retention ------------------------------------------------------------ */
-function bytes(value) {
-  if (value === null || value === undefined) return 'unobserved';
-  const units = ['B', 'KiB', 'MiB', 'GiB'];
-  let index = 0;
-  let size = Number(value);
-  while (size >= 1024 && index < units.length - 1) {
-    size /= 1024;
-    index += 1;
-  }
-  return size.toFixed(index === 0 ? 0 : 1) + ' ' + units[index];
-}
-
+/* -- Retention ------------------------------------------------------------ */
 async function loadRetention() {
   const body = await api('/api/admin/retention');
-  el('ret-live').textContent = bytes(body.size.live_bytes);
-  el('ret-cap').textContent = bytes(body.size.cap_bytes);
-  el('ret-over').textContent = body.size.over_by_bytes
-    ? bytes(body.size.over_by_bytes)
-    : 'not over';
-  el('ret-age').textContent = String(body.age.sessions);
-  const usage = body.usage || {};
-  el('ret-result').textContent =
-    'stored: ' + (usage.sessions || 0) + ' session(s), ' + (usage.buckets || 0) + ' bucket row(s), ' +
-    (usage.gaps || 0) + ' gap(s), ' + (usage.audit_rows || 0) + ' audit row(s). ' +
-    'This preview deleted nothing.';
+  fill('ret-live', bytes(body.live_bytes));
+  fill('ret-cap', bytes(body.cap_bytes));
+  fill('ret-over', body.over_cap_bytes ? bytes(body.over_cap_bytes) : '0 B');
+  fill('ret-age', show(body.sessions_past_age));
+
+  const notes = [];
+  if (body.over_cap_bytes) {
+    notes.push('still over the cap, because active sessions cannot be pruned');
+  }
+  if (body.notes && body.notes.length) notes.push(body.notes.join(' · '));
+  const preview = body.preview || null;
+  if (preview) {
+    notes.push('a prune would remove ' + show(preview.sessions) + ' session(s) and ' +
+      bytes(preview.bytes) + '. This preview deleted nothing.');
+  }
+  fill('ret-result', notes.join(' · '));
 }
 
 async function prune() {
   const confirm = el('ret-confirm').value.trim();
-  try {
-    const body = await api('/api/admin/retention/prune', {
-      method: 'POST',
-      body: { confirm },
-    });
-    el('ret-result').textContent =
-      'pruned ' + body.deleted_sessions + ' session(s) (' + body.deleted_by_age + ' by age, ' +
-      body.deleted_by_size + ' by size); live data now ' + bytes(body.live_bytes_after) +
-      (body.under_cap ? '' : ' — still over the cap, because active sessions cannot be pruned');
-  } catch (err) {
-    el('ret-result').textContent = 'prune refused: ' + err.code + ' (' + err.message + ')';
-  }
-  await loadRetention();
-}
-
-/* -- audit ---------------------------------------------------------------- */
-async function loadAudit() {
-  const body = await api('/api/admin/audit?limit=200');
-  const rows = body.audit || [];
-  table(
-    el('audit'),
-    ['when', 'actor', 'action', 'target', 'outcome'],
-    rows.map((r) => [r.ts_iso, r.actor, r.action, r.target, r.outcome]),
-    'The audit trail is empty.'
-  );
-}
-
-/* -- wiring --------------------------------------------------------------- */
-async function refresh() {
-  if (!token()) {
-    setStatus('Enter an admin token to load anything. This page holds no data on its own.', true);
+  const node = el('ret-result');
+  if (!confirm) {
+    node.textContent = 'Type prune in the box first.';
+    announce('Prune needs the word');
     return;
   }
   try {
-    await loadOverview();
-    await loadModes();
-    await loadRequests();
-    await loadClients();
-    await loadSessions();
-    await loadRetention();
-    await loadAudit();
-    setStatus('loaded', false);
+    const body = await api('/api/admin/retention/prune', { method: 'POST', body: { confirm } });
+    node.textContent = 'pruned ' + show(body.sessions_removed) + ' session(s), freed ' +
+      bytes(body.bytes_freed) + '.';
+    announce('Prune finished');
   } catch (err) {
-    setStatus('refused: ' + err.code + ' (' + err.message + ')', true);
+    node.textContent = 'Prune refused: ' + err.code + ' (' + err.message + ')';
+    announce('Prune refused: ' + err.code);
+  }
+  await loadSection('retention');
+}
+
+/* -- Audit ---------------------------------------------------------------- */
+async function loadAudit() {
+  const body = await api('/api/admin/audit?limit=50');
+  const rows = body.entries || [];
+  table(
+    el('audit'),
+    ['when', 'actor', 'action', 'target', 'outcome'],
+    rows.map((e) => [e.at, e.actor, e.action, e.target, e.outcome]),
+    'Nothing has been audited yet.', []
+  );
+}
+
+/* -- drawer --------------------------------------------------------------- */
+function openDrawer() {
+  el('rail').setAttribute('data-open', 'true');
+  el('nav-toggle').setAttribute('aria-expanded', 'true');
+}
+
+function closeDrawer() {
+  if (el('rail').getAttribute('data-open') === 'true') {
+    el('rail').setAttribute('data-open', 'false');
+    el('nav-toggle').setAttribute('aria-expanded', 'false');
   }
 }
 
-function saveToken() {
-  const value = el('token').value.trim();
-  if (value) sessionStorage.setItem(TOKEN_KEY, value);
-  else sessionStorage.removeItem(TOKEN_KEY);
-  refresh();
-}
-
+/* -- boot ----------------------------------------------------------------- */
 document.addEventListener('DOMContentLoaded', () => {
   el('token').value = token();
-  el('save-token').addEventListener('click', saveToken);
-  el('forget-token').addEventListener('click', () => {
-    sessionStorage.removeItem(TOKEN_KEY);
-    el('token').value = '';
-    el('new-token-wrap').hidden = true;
-    setStatus('token forgotten', false);
+  el('access-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    unlock();
   });
-  el('refresh').addEventListener('click', refresh);
+  el('forget-token').addEventListener('click', forget);
+  el('lock').addEventListener('click', lock);
+  el('refresh').addEventListener('click', refreshAll);
+  el('nav-toggle').addEventListener('click', () => {
+    if (el('rail').getAttribute('data-open') === 'true') closeDrawer();
+    else openDrawer();
+  });
   el('create-client').addEventListener('click', createClient);
   el('ret-prune').addEventListener('click', prune);
-  el('sessions').addEventListener('click', (event) => {
-    const id = event.target.getAttribute('data-session');
-    const action = event.target.getAttribute('data-action');
-    if (action === 'report' && id) loadReport(id);
-    else if (id) loadDashboard(id);
-  });
   el('arm').addEventListener('click', arm);
-  el('disarm').addEventListener('click', disarmConfirm);
-  el('report-csv').addEventListener('click', (event) => {
-    const id = event.target.getAttribute('data-session');
-    if (id) downloadCsv(id);
+  el('disarm').addEventListener('click', disarmWindow);
+
+  el('presets').addEventListener('click', (event) => {
+    const name = event.target.getAttribute('data-preset');
+    if (name) applyPreset(name);
   });
   el('requests').addEventListener('click', (event) => {
     const id = event.target.getAttribute('data-request');
@@ -542,5 +824,36 @@ document.addEventListener('DOMContentLoaded', () => {
     const action = event.target.getAttribute('data-action');
     if (id && action) clientAction(id, action);
   });
-  refresh();
+  el('sessions').addEventListener('click', (event) => {
+    const id = event.target.getAttribute('data-session');
+    const action = event.target.getAttribute('data-action');
+    if (action === 'report' && id) loadReport(id);
+    else if (id) loadDashboard(id);
+  });
+  el('report-csv').addEventListener('click', (event) => {
+    const id = event.target.getAttribute('data-session');
+    if (id) downloadCsv(id);
+  });
+
+  window.addEventListener('hashchange', () => route());
+
+  if (!token()) {
+    showAccess('', false);
+    return;
+  }
+  /* Re-unlock on reload: the shell is only shown once the server has accepted the token. */
+  showApp();
+  unlockWithToken();
 });
+
+async function unlockWithToken() {
+  try {
+    await api('/api/admin/status');
+  } catch (err) {
+    sessionStorage.removeItem(TOKEN_KEY);
+    showAccess(err.status === 401 ? 'That token was not accepted.' : 'Refused: ' + err.code, true);
+    return;
+  }
+  await route();
+  await refreshAll();
+}

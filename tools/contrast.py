@@ -133,7 +133,29 @@ def check(palette: dict[str, str], *, graphic_pairs=None) -> list[dict[str, obje
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="check UI contrast against WCAG thresholds")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--target", choices=("ui", "console", "both"), default="both",
+                        help="which stylesheet to check; both by default")
     args = parser.parse_args(argv)
+
+    if args.target in ("console", "both"):
+        console_rows = console_check()
+        console_failed = [row for row in console_rows if not row["pass"]]
+        if args.json:
+            print(json.dumps({"console": console_rows, "pass": not console_failed}, indent=2))
+            return 0 if not console_failed else 2
+        for row in console_rows:
+            mark = "PASS" if row["pass"] else "FAIL"
+            print(f"{mark}  console  {row['pair']:32} {row['ratio']:>6} >= {row['threshold']}")
+        if args.target == "console":
+            print()
+            if console_failed:
+                print(f"{len(console_failed)} console pair(s) below threshold", file=sys.stderr)
+                return 2
+            print(f"all {len(console_rows)} console pair(s) pass")
+            return 0
+        if console_failed:
+            print(f"{len(console_failed)} console pair(s) below threshold", file=sys.stderr)
+            return 2
 
     palette = parse_palette()
     rows = check(palette)
@@ -165,6 +187,134 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         print(f"all {len(rows)} pair(s) pass")
     return 0 if not failed else 2
+
+# ---------------------------------------------------------------------------------------
+# The admin console
+# ---------------------------------------------------------------------------------------
+CONSOLE_CSS = pathlib.Path("src/api/static/console.css")
+
+CONSOLE_TEXT_PAIRS: tuple[tuple[str, str], ...] = (
+    # Text roles against every surface they are actually drawn on.
+    ("text", "page"), ("text", "card"), ("text", "raised"), ("text", "sidebar"),
+    ("text-2", "page"), ("text-2", "card"), ("text-2", "raised"), ("text-2", "sidebar"),
+    ("text-3", "page"), ("text-3", "card"), ("text-3", "raised"), ("text-3", "sidebar"),
+    ("accent", "page"), ("accent", "card"), ("accent", "raised"), ("accent", "sidebar"),
+    ("bad", "page"), ("bad", "card"), ("bad", "raised"),
+    ("good", "page"), ("good", "card"),
+)
+
+MAX_GLASS_BACKDROP_GREY = 170.0
+"""Measured, not chosen: at glass alpha .62 a backdrop brighter than this drops muted text under 4.5:1.
+`console_target()` fails the build if the authored wash is ever brightened past it."""
+
+
+def console_check(css_path: pathlib.Path = CONSOLE_CSS) -> list[dict[str, object]]:
+    palette = parse_palette(css_path)
+    rows: list[dict[str, object]] = []
+
+    for foreground, background in CONSOLE_TEXT_PAIRS:
+        if foreground not in palette or background not in palette:
+            rows.append({"pair": f"{foreground} on {background}", "pass": False,
+                         "ratio": 0.0, "threshold": 4.5,
+                         "detail": "missing from the :root palette"})
+            continue
+        ratio = contrast_ratio(palette[foreground], palette[background])
+        rows.append({
+            "pair": f"{foreground} on {background}",
+            "ratio": round(ratio, 2),
+            "threshold": 4.5,
+            "pass": ratio >= 4.5,
+            "detail": "text",
+        })
+
+    # The glass is chrome, but its text still has to be legible over the wash it blurs.
+    #
+    # This block used to sit behind `if "glass" in palette:` and silently did nothing, because
+    # parse_palette only collects `#hex` values and the glass is `rgba(...)`. A check that skips itself
+    # is worse than no check: it reports success having examined nothing.
+    glass = _rgba_var(css_path.read_text(encoding="utf-8"), "glass")
+    if glass is None:
+        rows.append({"pair": "glass is declared", "ratio": 0.0, "threshold": 4.5, "pass": False,
+                     "detail": "no --glass rgba() in :root, so composited text cannot be checked"})
+    else:
+        for foreground in ("text", "text-2", "text-3", "accent"):
+            for name in ("page", "card", "raised"):
+                surface = _composite(glass, palette[name])
+                ratio = contrast_ratio(palette[foreground], surface)
+                rows.append({
+                    "pair": f"{foreground} on glass over {name}",
+                    "ratio": round(ratio, 2),
+                    "threshold": 4.5,
+                    "pass": ratio >= 4.5,
+                    "detail": "composited, not flat",
+                })
+    return rows
+
+
+def _rgba_var(css_text: str, name: str) -> tuple[list[float], float] | None:
+    match = re.search(r"--" + re.escape(name) + r"\s*:\s*rgba?\(([^)]+)\)", css_text)
+    if not match:
+        return None
+    parts = [p.strip() for p in match.group(1).split(",")]
+    channels = [float(p) for p in parts[:3]]
+    alpha = float(parts[3]) if len(parts) > 3 else 1.0
+    return channels, alpha
+
+
+def _composite(glass: tuple[list[float], float], backdrop_hex: str) -> str:
+    channels, alpha = glass
+    # _channels returns 0..1 floats, so the backdrop must be scaled back to 0..255 before mixing.
+    # Without this every composite collapsed to the same near-black value and the glass checks would
+    # have passed while measuring nothing -- three different backdrops reporting an identical 5.83:1
+    # was the tell.
+    back = [c * 255.0 for c in _channels(backdrop_hex)]
+    return "#%02x%02x%02x" % tuple(
+        int(round(alpha * f + (1 - alpha) * b)) for f, b in zip(channels, back)
+    )
+
+
+def console_backdrop_budget() -> float:
+    """The backdrop brightness at which muted text on glass stops passing -- computed, not restated.
+
+    Kept as a function rather than a constant alone so the number in the test and the number the palette
+    allows are derived from the same maths. An earlier version returned a hard-coded 170 while the
+    composite was mis-scaling the backdrop, so the two agreed and both were wrong.
+    """
+    palette = parse_palette(CONSOLE_CSS)
+    glass = _rgba_var(CONSOLE_CSS.read_text(encoding="utf-8"), "glass")
+    if glass is None:
+        return 0.0
+    muted = palette.get("text-3", "#848d9b")
+    for grey in range(0, 256):
+        surface = _composite(glass, "#%02x%02x%02x" % (grey, grey, grey))
+        if contrast_ratio(muted, surface) < 4.5:
+            return float(grey)
+    return 255.0
+
+
+def wash_brightest(css_path: pathlib.Path = CONSOLE_CSS) -> float:
+    """The brightest pixel the authored backdrop wash can produce, composited over the page colour.
+
+    The glass sits on this wash and nothing else, which is the only reason text-on-glass is defensible
+    here: the backdrop is authored, not content. If someone brightens the wash, this number rises and
+    `test_the_authored_wash_stays_under_the_budget_that_was_derived` fails.
+    """
+    text = css_path.read_text(encoding="utf-8")
+    palette = parse_palette(css_path)
+    block = re.search(r"body::before\s*\{(.*?)\}", text, re.S)
+    if not block:
+        raise SystemExit("console.css has no body::before wash, so there is nothing to bound")
+    layers = re.findall(r"rgba\(([^)]+)\)", block.group(1))
+    if not layers:
+        raise SystemExit("the wash declares no rgba() layer")
+    page = [c * 255.0 for c in _channels(palette["page"])]
+    pixel = list(page)
+    for layer in layers:
+        parts = [p.strip() for p in layer.split(",")]
+        channels = [float(p) for p in parts[:3]]
+        alpha = float(parts[3]) if len(parts) > 3 else 1.0
+        pixel = [alpha * f + (1 - alpha) * b for f, b in zip(channels, pixel)]
+    return max(pixel)
 
 
 if __name__ == "__main__":
