@@ -94,3 +94,29 @@ measure.
 No verdict beyond what the analyser produced. If it said `unattributed`, that is what gets written. If
 the tool saw nothing, the write-up says *instrument live, saw nothing* — which is a finding about the
 vantage point, not a clean bill of health for the line.
+
+## A cancelled run is not a failed run
+
+GitHub reported run 48017678016 as failed. It was **cancelled**, and the annotation says so:
+`Canceling since a higher priority waiting request for tests-refs/heads/main exists`.
+
+The mechanism, verified by reading the workflow rather than guessing: `deploy.yml`'s `gate` job calls
+`./.github/workflows/tests.yml` as a reusable workflow, and *that* file declares
+
+```yaml
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+```
+
+So a newer push to `main` cancels the older run's gate, and its deploy with it. Two consequences worth
+knowing:
+
+* an intermediate SHA never deploys — only the newest push does, which is what you want;
+* after a red run, the live deployment legitimately sits on an older SHA than `HEAD`, because the
+  newest commit did not pass its gate. That is the gate working, not a stale deployment.
+
+`deploy.yml` itself deliberately declares no concurrency group; its own comment explains why (a run
+GitHub never starts would sit at the head of the group and silently block later runs). Serialising
+deploys is left to the k3s side: `Recreate` plus an exclusive UDP bind means two deploys cannot both
+take effect.
