@@ -13,7 +13,13 @@ loopback row is never quoted as network evidence.
 |---|---|---|---|---|---|
 | 1 | 2026-12-08 | loopback `127.0.0.1` | 31 | 28 | first full pass; found 4 harness bugs (below) |
 | 2 | 2026-12-08 | loopback `127.0.0.1` | 31 | 28 | replay 21/21 agree, nothing attributed |
-| 3 | 2026-12-08 | **real line** | **0** | — | **not run: needs an armed grant** |
+| 3 | 2026-12-08 | loopback `127.0.0.1` | 31 | 28 | regression after the echo/gap/jitter/state changes: replay 21/21 agree, nothing attributed, 352 buckets carrying jitter and 388 carrying `max_gap_ms` |
+| 4 | 2026-12-08 | **real line** | **0** | — | **not run: needs an armed grant** |
+
+Run 3 re-ran every cell after the per-family echo bucket, the gap recorder, the jitter columns and the
+session-state persistence landed. Same result as run 2, which is what a regression check is for: 28
+valid, the same three TLS cells failing for the same correct reason, every stored verdict reproducing
+from its own evidence, and nothing attributed on a link that delivered everything.
 
 In every loopback run the three `iso-tls-*` cells failed, correctly: there is no TLS listener on
 loopback, so a handshake must fail. They failed for the right reason.
