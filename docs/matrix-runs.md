@@ -18,6 +18,8 @@ loopback row is never quoted as network evidence.
 | 5 | 2026-12-08 | loopback `127.0.0.1` | 31 | 28 | after the downlink-silence and up-leg fixes (F22/F23): nothing attributed; 10 cells carry jitter |
 | 6 | 2026-12-08 | loopback `127.0.0.1` | 31 | 28 | caught a false positive introduced the same hour: 1 packet short of 23 800 reported as `path` (F27). Fixed, re-run clean |
 | 7 | 2026-12-08 | loopback `127.0.0.1` | 31 | 28 | after localising the machine-freeze veto (F28): nothing attributed |
+| 8 | 2026-12-08 | loopback `127.0.0.1` | 31 | 28 | after treating a missing bucket as unobserved (F30). Caught a second false positive in the hour: `preset-meeting-dual` reported `path` from a 100.9 ms hole in replies, on a cell whose counts matched exactly (F31) |
+| 9 | 2026-12-08 | loopback `127.0.0.1` | 31 | 28 | after giving the downlink silence a one-second floor (F31): nothing attributed. `667031c` |
 | 8 | 2026-12-08 | **real line** | **0** | — | **not run: needs an armed grant** |
 
 Run 3 re-ran every cell after the per-family echo bucket, the gap recorder, the jitter columns and the
@@ -134,7 +136,8 @@ run's id at the moment of the query, and `gh run watch` exits non-zero on a 404.
 The reliable form selects the run whose `head_sha` is this commit, which was verified in this session:
 
 ```bash
-gh run list -R <owner>/<repo> --limit 10 --json databaseId,headSha   --jq ".[] | select(.headSha == \"$(git rev-parse HEAD)\") | .databaseId"
+# one line, deliberately: a backslash continuation written through a heredoc was silently eaten
+gh run list -R <owner>/<repo> --limit 10 --json databaseId,headSha --jq ".[] | select(.headSha == \"$(git rev-parse HEAD)\") | .databaseId"
 gh run watch <id> -R <owner>/<repo> --exit-status
 ```
 
