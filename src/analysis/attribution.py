@@ -57,6 +57,7 @@ class Integrity:
     rxq_dropped_delta: int = 0
     ring_dropped: int = 0
     echo_tx_dropped: int = 0
+    writer_dropped: int = 0
     server_hold_high: bool = False
     clock_regime: str = "stable"
     pod_restart: bool = False
@@ -70,6 +71,14 @@ class Integrity:
             return f"our own ring dropped {self.ring_dropped} datagram(s)"
         if self.echo_tx_dropped:
             return f"the downlink queue dropped {self.echo_tx_dropped} reply/replies"
+        if self.writer_dropped:
+            # We cannot tell WHICH rows went: a dropped bucket is a hole (tolerable, treated as
+            # unobserved) but a dropped send-ledger row makes `sent` too low and HIDES a deficit. A
+            # rule that can only produce a false negative has to veto rather than answer.
+            return (
+                f"our writer dropped {self.writer_dropped} row(s) for this session, so the stored "
+                "evidence is incomplete in an unknown place"
+            )
         if self.server_hold_high:
             return "the server held packets too long to call the silence the path's"
         if self.clock_regime == "clock_unstable":

@@ -107,6 +107,7 @@ def analyze_cell_evidence(
     families: Iterable[str] | None = None,
     echo_throttled: int = 0,
     echo_dropped: int = 0,
+    writer_dropped: int = 0,
 ) -> dict[str, Any]:
     """The shared pipeline: counts -> integrity -> ladder -> composed five-field verdict."""
     families = list(families or sorted({str(s["family"]) for s in ledger.get("sends") or []}))
@@ -174,7 +175,9 @@ def analyze_cell_evidence(
     # connection between them. The veto still applies where it is needed: a drop in a second that is
     # itself short of what the client sent.
     ring, rxq = _drops_where_it_matters(buckets, ledger, families)
-    integrity = Integrity(rxq_dropped_delta=rxq, ring_dropped=ring)
+    integrity = Integrity(
+        rxq_dropped_delta=rxq, ring_dropped=ring, writer_dropped=writer_dropped
+    )
 
     worst_stall_ms = _worst_stall_in_affected_seconds(ledger, buckets, families)
     machine = MachineEvidence(
@@ -273,7 +276,10 @@ def analyze_cell_evidence(
 
     payload = final.as_dict()
     payload["cell_id"] = cell_id
-    payload["attributed"] = True
+    # `attributed` means "the instrument reached a finding". An integrity veto reaches the opposite of
+    # a finding, so it must not be reported as one -- the veto already fired above and the flag has to
+    # agree with the axis, or the payload says "uncertain" and "attributed" in the same breath.
+    payload["attributed"] = final.axis_a != "instrument-uncertain"
     payload["summary_scope"] = "whole cell, not per incident"
     payload["per_family"] = {
         f: {

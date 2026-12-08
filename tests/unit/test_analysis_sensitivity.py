@@ -537,3 +537,32 @@ def test_a_second_or_more_without_replies_is_still_a_downlink_silence() -> None:
         families=["v4"],
     )
     assert verdict["down"] == "silent", verdict
+
+
+def test_rows_lost_in_our_own_writer_suppress_the_verdict() -> None:
+    """`writer.submit` drops rows when its queue fills. A dropped BUCKET is a hole (now treated as
+    unobserved), but a dropped send-ledger row makes `sent` too low and HIDES a deficit.
+
+    A rule that can only produce a false negative must veto, not answer -- so a non-zero writer drop
+    during the cell means the stored evidence is incomplete in an unknown place.
+    """
+    ledger = sends("v4", 50, 20)
+    server = buckets("v4", 50, 20, short={8: 0, 9: 0})
+    silent = analyze_cell_evidence(
+        cell_id="writer-silent", ledger={"sends": ledger, "echoes": [], "stalls": [],
+                                         "missing": False, "closed": True},
+        server_analysis={"buckets_1s": server}, families=["v4"],
+    )
+    assert silent["attributed"] is True, "control: without writer drops this is a finding"
+
+    dropped = analyze_cell_evidence(
+        cell_id="writer-dropped", ledger={"sends": ledger, "echoes": [], "stalls": [],
+                                          "missing": False, "closed": True},
+        server_analysis={"buckets_1s": server}, families=["v4"],
+        writer_dropped=3,
+    )
+    assert dropped["attributed"] is False, (
+        f"a cell whose ledger rows may have been dropped still produced a verdict: {dropped}"
+    )
+    assert dropped["axis_a"] == "instrument-uncertain", dropped
+    assert "incomplete in an unknown place" in " ".join(dropped.get("notes") or []), dropped

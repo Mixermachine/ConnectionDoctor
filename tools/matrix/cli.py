@@ -37,9 +37,11 @@ def _echo_counters(server: ServerClient) -> dict[str, int]:
         return {}
     receiver = ((status.get("components") or {}).get("receive") or {}).get("receiver") or {}
     echo = receiver.get("echo") or {}
+    writer = ((status.get("components") or {}).get("writer") or {})
     return {
         "echo_throttled": int(echo.get("echo_throttled") or 0),
         "echo_tx_dropped": int(echo.get("echo_tx_dropped") or 0),
+        "writer_dropped": int(writer.get("dropped") or 0),
     }
 
 
@@ -136,7 +138,7 @@ def run_udp_with_issued(
     echo_after = _echo_counters(server)
     echo_delta = {
         key: max(0, int(echo_after.get(key, 0)) - int(echo_before.get(key, 0)))
-        for key in ("echo_throttled", "echo_tx_dropped")
+        for key in ("echo_throttled", "echo_tx_dropped", "writer_dropped")
     }
 
     records = analyze.load_ledger(ledger_path)
@@ -150,6 +152,7 @@ def run_udp_with_issued(
         cell.cell_id, records, run.server_analysis, families=cell.families,
         echo_throttled=echo_delta["echo_throttled"],
         echo_dropped=echo_delta["echo_tx_dropped"],
+        writer_dropped=echo_delta["writer_dropped"],
     )
 
     # Validity is about the measurement being sound, never about the answer being pleasing.

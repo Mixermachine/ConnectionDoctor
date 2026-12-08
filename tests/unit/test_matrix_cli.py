@@ -276,3 +276,24 @@ def test_the_runbook_command_shape_is_what_the_cli_accepts(monkeypatch, capsys) 
     assert code == 0
     assert "iso-audio-dual" in out
     assert "session refused" in out
+
+
+def test_the_writer_drop_counter_is_read_from_the_server_status() -> None:
+    """`writer_dropped` is threaded status -> delta -> integrity veto. The middle step is the easy one
+    to leave unconnected, so it is asserted directly: a status payload with a non-zero writer drop must
+    reach the counters the cell runner subtracts."""
+
+    class _Server:
+        def status(self):
+            return {
+                "components": {
+                    "receive": {"receiver": {"echo": {"echo_throttled": 2, "echo_tx_dropped": 1}}},
+                    "writer": {"dropped": 7},
+                }
+            }
+
+    from tools.matrix.cli import _echo_counters
+
+    counters = _echo_counters(_Server())
+    assert counters["writer_dropped"] == 7, counters
+    assert counters["echo_throttled"] == 2, counters

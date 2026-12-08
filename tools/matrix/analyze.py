@@ -318,6 +318,7 @@ def cell_verdict(
     families: Iterable[str] | None = None,
     echo_throttled: int = 0,
     echo_dropped: int = 0,
+    writer_dropped: int = 0,
 ) -> dict[str, Any]:
     """Delegate to the shared implementation.
 
@@ -333,4 +334,5 @@ def cell_verdict(
         families=families,
         echo_throttled=echo_throttled,
         echo_dropped=echo_dropped,
+        writer_dropped=writer_dropped,
     )

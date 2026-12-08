@@ -544,3 +544,24 @@ Both directions are pinned: a 120 ms hole produces no verdict, a twelve-second s
 
 This is the fourth false positive found by re-running the matrix, and the third where a rule I had just
 written behaved reasonably in isolation and wrongly against real evidence.
+
+## F32 — `writer_dropped` was visible and never consulted, and `attributed` contradicted the axis
+
+F30 left one counter unconsumed: `writer.submit` drops rows when its queue fills, and `writer_dropped`
+sat in `/api/status` for a human to notice. Nothing in the analysis read it.
+
+A dropped *bucket* is now harmless (F30 treats the hole as unobserved), but a dropped **send-ledger**
+row makes `sent` too low, which **hides** a deficit. A rule that can only produce a false negative has
+to veto rather than answer, so a non-zero writer drop during the cell now means: the stored evidence is
+incomplete in an unknown place, and the cell is `instrument-uncertain`.
+
+Wiring: `components.writer.dropped` in `/api/status` -> the runner's before/after delta (the same shape
+F8 gave the echo counters) -> `Integrity` -> axis 0.
+
+While testing it, a second contradiction appeared: the veto set `axis_a: instrument-uncertain` and the
+payload **still said `attributed: True`**. The flag was a bare literal. It now agrees with the axis --
+"uncertain" and "attributed" in the same breath is not a state the instrument should be able to report.
+
+Both are pinned: a cell with writer drops that would otherwise be a finding reports `instrument-uncertain`
+with the reason, and `_echo_counters` is asserted to read the writer field, because the middle of a
+three-step wiring is the step that silently stays disconnected.
