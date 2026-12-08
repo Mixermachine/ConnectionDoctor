@@ -460,3 +460,29 @@ def test_a_freeze_that_overlaps_the_fault_still_wins() -> None:
         families=["v4"],
     )
     assert verdict["axis_a"] == "client-machine-sleep-or-freeze", verdict
+
+
+def test_the_fifth_field_cannot_claim_a_mode_that_is_never_measured() -> None:
+    """`hard-down` and `half-open` are implemented and unreachable.
+
+    `compose` always passes an empty `ModeEvidence`, because the two facts those verdicts need are not
+    measured: `ws` has no server-side implementation (findings F1) and the fresh probe is the client's.
+    So the fifth field is structurally `n/a` or `not-observed`.
+
+    This test pins that, so the day someone wires `ws` through, it fails and forces them to feed the
+    evidence rather than leaving a verdict string that looks available and never appears.
+    """
+    ledger = sends("v4", 50, 20)
+    for server in (buckets("v4", 50, 20, short={8: 0, 9: 0}), buckets("v4", 50, 20)):
+        verdict = analyse(ledger, server)
+        assert verdict.get("mode") in (None, "n/a", "not-observed"), verdict
+
+
+def test_a_quiet_run_says_nothing_about_where_or_how() -> None:
+    """Axes B and C stay `n/a` when axis A is not a path finding -- a partial answer invites the
+    wrong inference, so they are not filled in optimistically."""
+    ledger = sends("v4", 50, 20)
+    verdict = analyse(ledger, buckets("v4", 50, 20, short={8: 20}, ring_dropped=30))
+    assert verdict["axis_a"] != "path"
+    assert verdict["axis_b"] == "n/a"
+    assert verdict["axis_c"] == "n/a"

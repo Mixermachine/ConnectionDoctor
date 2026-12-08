@@ -65,8 +65,8 @@ in one direction? both? the whole house?), and whether anything else was affecte
 |---|---|---|
 | `client-send-stall` | the client was not sending during that window | anything about the network |
 | `path` (axis A) | the client sent and the server did not receive | *where* it was lost, or why |
-| `hard-down` | a fresh probe failed **and** the signalling path timed out | which hop failed |
-| `half-open` | one direction or one family kept flowing while the other stopped | that the ISP is at fault |
+| `hard-down` | **not produced by this version.** The verdict exists and is tested in isolation, but its two inputs are not measured: `ws` has no server-side implementation and the fresh probe is the client's. The fifth field is therefore always `n/a` or `not-observed` | — |
+| `half-open` | **not produced by this version**, for the same reason: it needs a `ws` timeout, and no `ws` socket is opened | — |
 | `not-observed` | nothing was measured in that window | that nothing happened |
 | `unobserved` (any field) | the instrument did not look | that the value was zero |
 
@@ -83,6 +83,9 @@ a different NAT mapping, or a problem that only occurs when you are not measurin
   "the router dropped it".
 * **CGNAT exit IP.** If your ISP uses CGNAT, the public address the server sees is shared. A
   `source_change` event is therefore interesting but not necessarily about you.
+* **The fifth field is mostly `not-observed`.** `hard-down` and `half-open` are implemented and cannot
+  fire yet, because `ws` is not implemented server-side. A report that never shows them is not a clean
+  bill of health for signalling -- it is a report that did not measure it.
 * **`load` and `mapping` never auto-approve.** They need an explicit admin approval, every time.
 * **Windows Wi-Fi telemetry needs Location services.** Without it the radio cannot be reported, and
   the client says `unobserved` rather than guessing.

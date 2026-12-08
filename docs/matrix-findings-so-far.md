@@ -469,3 +469,25 @@ question.**
 The lesson is specific and worth keeping: any place the analyser summarises a run before asking about a
 moment is a candidate for the same bug. The remaining such summaries are deliberate (the arrival window,
 the whole-run totals for the size of the deficit) and are now stated with the reason.
+
+## F29 — `hard-down` and `half-open` are implemented and unreachable
+
+`decide_mode` is well tested in isolation: `hard-down` needs a failed fresh probe **and** a `ws`
+timeout, `half-open` needs a `ws` timeout with the other family alive. Both rules are right.
+
+But `compose` passes an empty `ModeEvidence()` on every path, so the fifth field is structurally `n/a`
+or `not-observed`. Neither verdict can ever appear, whatever the evidence says.
+
+The inputs are genuinely absent, not merely unwired: `ws` has no server-side implementation (F1, one of
+the two cells the matrix records as unimplemented) and the fresh probe is performed by the client. So
+this is not a bug to fix today -- it is a gap to state.
+
+Two things were wrong and are now correct:
+
+* `docs/runbook.md` **listed both verdicts in the table of what a verdict proves**, which told the
+  reader they might see one. They now say plainly: not produced by this version, and why. A report that
+  never shows a signalling verdict is not a clean bill of health for signalling -- it is a report that
+  did not measure it;
+* a test now pins the fifth field to `n/a`/`not-observed`, so the day someone wires `ws` through it
+  fails and forces them to feed the evidence, rather than leaving a verdict string that looks available
+  and never appears.
