@@ -422,3 +422,157 @@ def test_the_down_leg_cannot_say_flowing_when_echoes_were_suppressed() -> None:
     healthy = analyze_cell_evidence(cell_id="h", ledger=ledger, server_analysis=server,
                                     families=["v4"])
     assert healthy["down"] == "flowing", "with no suppression and echoes present, flowing is honest"
+
+
+def test_a_gap_in_the_clients_own_numbering_is_not_reported_as_loss() -> None:
+    """Set arithmetic on synthetic sequence numbers fabricated 50% "not arrived" here.
+
+    The client sent 1-50, was suppressed, then sent 151-200. Every one of the 100 sends arrived. The
+    old code invented range(1, 101) as "received" and subtracted, reporting 50 missing -- a 50% loss
+    figure for a run in which nothing was missing.
+    """
+    from src.analysis.compose import analyze_cell_evidence
+
+    sends = []
+    for i in range(1, 51):
+        sends.append({"family": "v4", "stream_id": 1, "seq": i, "mono_ns": i * 20_000_000,
+                      "wall_ns": 1_700_000_000_000_000_000 + i * 20_000_000})
+    for i in range(151, 201):
+        sends.append({"family": "v4", "stream_id": 1, "seq": i,
+                      "mono_ns": 3_000_000_000 + i * 20_000_000,
+                      "wall_ns": 1_700_000_003_000_000_000 + i * 20_000_000})
+    ledger = {"sends": sends, "echoes": [], "stalls": [], "missing": False, "closed": True}
+    server = {"buckets_1s": [{"family": "v4", "direction": "up", "rx": 100, "bucket_ts": 1,
+                              "ring_dropped": 0, "rxq_dropped": 0}], "identity": {}}
+
+    arrival = analyze_cell_evidence(cell_id="x", ledger=ledger, server_analysis=server,
+                                    families=["v4"])["arrival"]
+    assert arrival["expected"] == 100
+    assert arrival["received"] == 100
+    assert arrival["not_arrived"] == 0, "everything arrived; a numbering hole is not a loss"
+    assert arrival["fraction_not_arrived"] == 0.0
+    assert arrival["basis"] == "ledger-counts"
+
+
+def test_a_real_shortfall_is_still_reported_as_a_count() -> None:
+    """Refusing the set arithmetic must not make the tool blind to packets that did not arrive."""
+    from src.analysis.compose import analyze_cell_evidence
+
+    sends = [{"family": "v4", "stream_id": 1, "seq": i + 1, "mono_ns": i * 20_000_000,
+              "wall_ns": 1_700_000_000_000_000_000 + i * 20_000_000} for i in range(100)]
+    ledger = {"sends": sends, "echoes": [], "stalls": [], "missing": False, "closed": True}
+    server = {"buckets_1s": [{"family": "v4", "direction": "up", "rx": 60, "bucket_ts": 1,
+                              "ring_dropped": 0, "rxq_dropped": 0}], "identity": {}}
+
+    arrival = analyze_cell_evidence(cell_id="s", ledger=ledger, server_analysis=server,
+                                    families=["v4"])["arrival"]
+    assert arrival["not_arrived"] == 40
+    assert arrival["fraction_not_arrived"] == 0.4
+    assert any("count" in note for note in arrival["notes"])
+
+
+def test_a_partial_trailing_second_is_not_reported_as_non_arrival() -> None:
+    """Loopback reported 15% "not arrived" because the last bucket was fetched mid-second.
+
+    Nine contiguous buckets for a ten-second run, the last holding 85 of 180 packets. Comparing the
+    whole run's sends against that partial second invents a deficit on a link that delivered
+    everything.
+    """
+    from src.analysis.compose import analyze_cell_evidence
+
+    base_wall = 1_796_709_000_000_000_000
+    sends = []
+    for sec in range(10):
+        for i in range(180):
+            sends.append({
+                "family": "v4", "stream_id": 1, "seq": sec * 180 + i + 1,
+                "mono_ns": sec * 1_000_000_000 + i * 5_500_000,
+                "wall_ns": base_wall + sec * 1_000_000_000 + i * 5_500_000,
+            })
+    buckets = [
+        {"family": "v4", "direction": "up", "rx": 180 if sec < 8 else 85,
+         "bucket_ts": 1_796_709_000 + sec, "ring_dropped": 0, "rxq_dropped": 0}
+        for sec in range(9)
+    ]
+    ledger = {"sends": sends, "echoes": [], "stalls": [], "missing": False, "closed": True}
+
+    arrival = analyze_cell_evidence(
+        cell_id="tail", ledger=ledger, server_analysis={"buckets_1s": buckets}, families=["v4"]
+    )["arrival"]
+    assert arrival["not_arrived"] == 0, "the link delivered everything; only the window was partial"
+    assert arrival["expected"] == arrival["received"]
+    assert any("excluded, not counted as missing" in note for note in arrival["notes"])
+
+
+def test_a_deficit_inside_the_completed_window_is_still_reported() -> None:
+    """Excluding the tail must not hide packets that genuinely did not arrive."""
+    from src.analysis.compose import analyze_cell_evidence
+
+    base_wall = 1_796_709_000_000_000_000
+    sends = []
+    for sec in range(6):
+        for i in range(100):
+            sends.append({
+                "family": "v4", "stream_id": 1, "seq": sec * 100 + i + 1,
+                "mono_ns": sec * 1_000_000_000 + i * 10_000_000,
+                "wall_ns": base_wall + sec * 1_000_000_000 + i * 10_000_000,
+            })
+    buckets = [
+        {"family": "v4", "direction": "up", "rx": 70 if sec == 2 else 100,
+         "bucket_ts": 1_796_709_000 + sec, "ring_dropped": 0, "rxq_dropped": 0}
+        for sec in range(6)
+    ]
+    ledger = {"sends": sends, "echoes": [], "stalls": [], "missing": False, "closed": True}
+
+    arrival = analyze_cell_evidence(
+        cell_id="real", ledger=ledger, server_analysis={"buckets_1s": buckets}, families=["v4"]
+    )["arrival"]
+    assert arrival["not_arrived"] == 30, "30 packets genuinely did not arrive in second 2"
+    assert arrival["fraction_not_arrived"] > 0
+
+
+def test_a_one_hertz_cadence_is_not_a_hole_in_the_ledger() -> None:
+    """A fixed 250 ms hole threshold made every interval of a 1 Hz soak cell a hole.
+
+    That turned a clean soak run into `client-send-stall` -- the client blamed for not sending when it
+    was sending exactly as configured.
+    """
+    from src.analysis.compose import analyze_cell_evidence
+
+    base = 1_796_709_000_000_000_000
+    sends = [{"family": "v4", "stream_id": 1, "seq": i + 1,
+              "mono_ns": i * 1_000_000_000, "wall_ns": base + i * 1_000_000_000}
+             for i in range(12)]
+    buckets = [{"family": "v4", "direction": "up", "rx": 1, "bucket_ts": 1_796_709_000 + sec,
+                "ring_dropped": 0, "rxq_dropped": 0} for sec in range(12)]
+    ledger = {"sends": sends, "echoes": [], "stalls": [], "missing": False, "closed": True}
+
+    verdict = analyze_cell_evidence(cell_id="soak", ledger=ledger,
+                                    server_analysis={"buckets_1s": buckets}, families=["v4"])
+    assert not any("hole" in note for note in verdict.get("notes") or []), (
+        "1 Hz spacing is the configured cadence, not a hole"
+    )
+    assert verdict["attributed"] is False
+
+
+def test_a_real_hole_in_a_fast_cell_is_still_a_hole() -> None:
+    """Scaling the threshold must not excuse an actual stop."""
+    from src.analysis.compose import analyze_cell_evidence
+
+    base = 1_796_709_000_000_000_000
+    sends = []
+    for i in range(50):
+        sends.append({"family": "v4", "stream_id": 1, "seq": i + 1,
+                      "mono_ns": i * 20_000_000, "wall_ns": base + i * 20_000_000})
+    for i in range(50, 100):  # a 3 s stop, then resume
+        sends.append({"family": "v4", "stream_id": 1, "seq": i + 1,
+                      "mono_ns": i * 20_000_000 + 3_000_000_000,
+                      "wall_ns": base + i * 20_000_000 + 3_000_000_000})
+    buckets = [{"family": "v4", "direction": "up", "rx": 100, "bucket_ts": 1_796_709_000,
+                "ring_dropped": 0, "rxq_dropped": 0}]
+    ledger = {"sends": sends, "echoes": [], "stalls": [], "missing": False, "closed": True}
+
+    verdict = analyze_cell_evidence(cell_id="stop", ledger=ledger,
+                                    server_analysis={"buckets_1s": buckets}, families=["v4"])
+    assert any("hole" in note for note in verdict.get("notes") or []), "a 3 s stop is a hole"
+    assert verdict["axis_a"] == "client-send-stall"

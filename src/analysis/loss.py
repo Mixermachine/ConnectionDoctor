@@ -23,6 +23,13 @@ from typing import Any, Iterable, Sequence
 BASIS_LEDGER = "ledger"
 BASIS_RATE = "nominal-rate"
 BASIS_UNOBSERVED = "unobserved"
+BASIS_COUNTS = "ledger-counts"
+"""Arrival is known only as a count, not as a set of sequence numbers.
+
+Kept distinct from ``ledger`` on purpose: set arithmetic on synthetic sequence numbers fabricated a
+50 % "not arrived" figure for a run in which every sent packet arrived, because the client had paused
+and resumed with a gap in its own numbering. A count comparison cannot be wrong in that way.
+"""
 
 
 @dataclass(slots=True)
@@ -123,6 +130,33 @@ def from_ledger(
         basis=BASIS_LEDGER,
         late_by_buffer=dict(late_by_buffer or {}),
         notes=notes,
+    )
+
+
+def from_counts(
+    *,
+    expected: int,
+    received: int,
+    notes: Iterable[str] = (),
+) -> LossReport:
+    """Compare counts only. No sequence sets, because the evidence does not contain them.
+
+    This exists because `from_ledger` needs real sequence numbers on BOTH sides. The server exposes
+    per-second counts, so arrival is a number; treating it as a set fabricated loss whenever the
+    client's own numbering had a hole.
+    """
+    if expected <= 0:
+        return unobserved(note="no sends were recorded in this window")
+    received = max(0, min(int(received), int(expected)))
+    collected = list(notes) + [
+        "arrival is known only as a count: per-sequence attribution needs the server's packet log"
+    ]
+    return LossReport(
+        expected=int(expected),
+        received=received,
+        lost=int(expected) - received,
+        basis=BASIS_COUNTS,
+        notes=collected,
     )
 
 

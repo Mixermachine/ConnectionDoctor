@@ -110,7 +110,9 @@ def test_the_composed_payload_does_not_use_the_word_loss() -> None:
     )
     assert "loss" not in __import__("json").dumps(payload).lower()
     assert payload["arrival"]["not_arrived"] == 40
-    assert payload["arrival"]["basis"] == "ledger"
+    # "ledger-counts", not "ledger": the buckets say HOW MANY arrived, not WHICH. The basis is part of
+    # the answer, and it must not claim a per-sequence comparison the evidence cannot support.
+    assert payload["arrival"]["basis"] == "ledger-counts"
 
 
 def test_each_run_gets_its_own_ledger_file(tmp_path) -> None:

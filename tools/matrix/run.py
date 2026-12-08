@@ -115,6 +115,10 @@ class CellRun:
             "ledger_path": self.ledger_path,
             "analysis": self.analysis,
             "client_stats": self.client_stats,
+            # The raw server evidence, not just the derived numbers. Without it a disputed figure
+            # cannot be re-checked and a cell cannot be re-analysed under a changed analyser -- and
+            # "analyse with the analyser, never by eye" needs the evidence to still exist.
+            "server_analysis": self.server_analysis,
         }
 
 

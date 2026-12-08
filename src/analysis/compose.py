@@ -20,25 +20,42 @@ from src.analysis.attribution import (
     attribute,
 )
 from src.analysis.classify import Legs, ModeEvidence, classify
-from src.analysis.loss import from_ledger
+from src.analysis.loss import from_counts
 
 FREEZE_MS = 2000.0
 
 
 def _counts(
-    ledger: dict[str, Any], buckets: list[dict[str, Any]], families: Iterable[str]
+    ledger: dict[str, Any],
+    buckets: list[dict[str, Any]],
+    families: Iterable[str],
+    window: tuple[int, int] | None = None,
 ) -> tuple[dict[str, int], dict[str, int], dict[str, int], dict[str, bool]]:
+    """Per-family counts, over the completed window when one is known.
+
+    `short` MUST come from the same numbers as the arrival comparison. Computing it from raw totals
+    while the arrival figure used whole seconds made a clean loopback cell report `not_arrived: 0`
+    and `axis_a: path` in the same payload: two answers to one question, disagreeing.
+    """
     sent: dict[str, int] = {}
     received: dict[str, int] = {}
     echoes: dict[str, int] = {}
     short: dict[str, bool] = {}
     for family in families:
-        sent[family] = len([s for s in ledger.get("sends") or [] if str(s["family"]) == family])
-        received[family] = sum(
-            int(b.get("rx") or 0)
-            for b in buckets
+        sends = [s for s in ledger.get("sends") or [] if str(s["family"]) == family]
+        rows = [
+            b for b in buckets
             if str(b.get("family")) == family and b.get("direction", "up") == "up"
-        )
+        ]
+        if window is not None:
+            start_s, end_s = window
+            sends = [
+                s for s in sends
+                if start_s <= int(s["wall_ns"]) // 1_000_000_000 < end_s
+            ]
+            rows = [b for b in rows if start_s <= int(b["bucket_ts"]) < end_s]
+        sent[family] = len(sends)
+        received[family] = sum(int(b.get("rx") or 0) for b in rows)
         echoes[family] = len(
             [e for e in ledger.get("echoes") or [] if str(e["family"]) == family]
         )
@@ -59,13 +76,45 @@ def analyze_cell_evidence(
     """The shared pipeline: counts -> integrity -> ladder -> composed five-field verdict."""
     families = list(families or sorted({str(s["family"]) for s in ledger.get("sends") or []}))
     buckets = [b for b in (server_analysis or {}).get("buckets_1s") or []]
-    sent, received, echoes, short = _counts(ledger, buckets, families)
+    window = _completed_window(buckets, families)
+    sent, received, echoes, short = _counts(ledger, buckets, families, window)
 
     # A count deficit is not the only kind of silence. A client that stops sending for 5 s sends
     # everything it sent -- totals match exactly -- and the silence is visible only in TIME. So the
     # timeline is compared second by second, which is what separates "the path swallowed packets"
     # from "we stopped talking".
     client_silent, server_silent = _timeline_holes(ledger, buckets, families)
+
+    # Loss with its basis: the ledger is the strongest available evidence, and a missing ledger must
+    # never be promoted to a path claim.
+    missing_ledger = bool(ledger.get("missing"))
+    if missing_ledger:
+        loss = None
+    else:
+        sends = ledger.get("sends") or []
+        if window is None:
+            loss = from_counts(expected=len(sends), received=sum(received.values()))
+        else:
+            start_s, end_s = window
+            in_window = [
+                s for s in sends
+                if start_s <= int(s["wall_ns"]) // 1_000_000_000 < end_s
+            ]
+            received_window = sum(
+                int(b.get("rx") or 0)
+                for b in buckets
+                if str(b.get("direction")) == "up"
+                and start_s <= int(b["bucket_ts"]) < end_s
+            )
+            loss = from_counts(
+                expected=len(in_window),
+                received=received_window,
+                notes=[
+                    f"compared over {end_s - start_s} completed second(s) of server evidence; "
+                    f"{len(sends) - len(in_window)} send(s) outside that window were excluded, "
+                    "not counted as missing"
+                ],
+            )
 
     if not any(short.values()) and not client_silent and not server_silent:
         return {
@@ -74,6 +123,7 @@ def analyze_cell_evidence(
             "reason": "no residual deficit: there was no silence to attribute",
             "per_family": {f: {"sent": sent[f], "received": received[f], "echoes": echoes[f]}
                            for f in families},
+            "arrival": _arrival_dict(loss),
             "notes": [],
         }
 
@@ -92,14 +142,13 @@ def analyze_cell_evidence(
     # Loss with its basis: the ledger is the strongest available evidence, and a missing ledger must
     # never be promoted to a path claim.
     missing_ledger = bool(ledger.get("missing"))
-    sent_seqs = [int(s["seq"]) for s in ledger.get("sends") or []]
-    received_seqs = _received_seqs(buckets, families)
-    loss = (
-        from_ledger(sent_seqs=sent_seqs, arrived_seqs=received_seqs)
-        if not missing_ledger
-        else None
-    )
-
+    # Counts only. The buckets carry how many arrived, not which ones, and set arithmetic against
+    # invented sequence numbers reported 50 % "not arrived" for a run where everything arrived.
+    #
+    # And only over seconds the server actually finished. The final bucket is fetched mid-second, so
+    # comparing a whole run's sends against a partial last second reported 15 % "not arrived" on
+    # LOOPBACK, where nothing was missing. Sends outside the completed window are reported as
+    # excluded, because they were not observed to be missing -- they were never looked for.
     # Does the ledger actually cover the missing range? That is NOT the same as "the ledger exists".
     # A client that stopped sending for 3 s has a perfectly valid ledger with a hole in it, and
     # calling that `path` would blame the network for our own silence -- the exact error the gate is
@@ -179,18 +228,7 @@ def analyze_cell_evidence(
         # Neutral naming on purpose. The module is called `loss`, but a verdict payload that prints
         # "loss" invites it to be quoted for something that was only inferred. `not_arrived` is what
         # was actually observed, and the basis says how strongly.
-        detail = loss.as_dict()
-        payload["arrival"] = {
-            "basis": detail["basis"],
-            "observed": detail["observed"],
-            "expected": detail["expected"],
-            "received": detail["received"],
-            "not_arrived": detail["lost"],
-            "late": detail["late"],
-            "fraction_not_arrived": detail["loss_fraction"],
-            "late_by_buffer": detail["late_by_buffer"],
-            "notes": detail["notes"],
-        }
+        payload["arrival"] = _arrival_dict(loss)
     if downlink_unobservable:
         payload["notes"] = list(payload.get("notes") or []) + [
             f"the server throttled or dropped {echo_throttled + echo_dropped} of its own replies: "
@@ -217,7 +255,7 @@ def analyze_cell_evidence(
     return payload
 
 
-def _ledger_coverage(ledger: dict[str, Any], *, hole_threshold_ms: float = 250.0) -> tuple[bool, float]:
+def _ledger_coverage(ledger: dict[str, Any], *, hole_threshold_ms: float | None = None) -> tuple[bool, float]:
     """Whether the ledger shows continuous sending, and the largest hole in it.
 
     Uses `mono_ns` (present on every send record) rather than wall time, so a clock step cannot
@@ -232,24 +270,16 @@ def _ledger_coverage(ledger: dict[str, Any], *, hole_threshold_ms: float = 250.0
     if len(stamps) < 2:
         return True, 0.0
     stamps.sort()
-    hole_ns = max(b - a for a, b in zip(stamps, stamps[1:]))
+    gaps = [b - a for a, b in zip(stamps, stamps[1:])]
+    hole_ns = max(gaps)
     hole_ms = hole_ns / 1e6
+    if hole_threshold_ms is None:
+        # The threshold must scale with the cadence. A fixed 250 ms flagged every interval of a 1 Hz
+        # soak cell as a hole, which turned a clean run into `client-send-stall`. Same rule as the
+        # stall watchdog and the clock module: three times the normal spacing, never below 250 ms.
+        typical_ms = sorted(gaps)[len(gaps) // 2] / 1e6
+        hole_threshold_ms = max(250.0, 3.0 * typical_ms)
     return hole_ms <= hole_threshold_ms, hole_ms
-
-
-def _received_seqs(buckets: list[dict[str, Any]], families: list[str]) -> list[int]:
-    """Sequence numbers the server is known to have accepted, per family, from the buckets.
-
-    Buckets carry counts rather than sequence numbers, so this is a count-preserving stand-in: it
-    returns as many synthetic sequence numbers as were received. It is enough for a loss fraction and
-    is deliberately not used for gap detection, which needs real sequence numbers from the ledger.
-    """
-    total = sum(
-        int(b.get("rx") or 0)
-        for b in buckets
-        if b.get("direction", "up") == "up" and str(b.get("family")) in families
-    )
-    return list(range(1, total + 1))
 
 
 def _timeline_holes(
@@ -304,3 +334,53 @@ def _timeline_holes(
             elif sent_here > 0 and got_here == 0:
                 server_silent += 1
     return client_silent, server_silent
+
+
+def _completed_window(
+    buckets: list[dict[str, Any]], families: list[str]
+) -> tuple[int, int] | None:
+    """The span of whole seconds the server finished, or None when there is too little to justify it.
+
+    The last bucket is fetched mid-second and is therefore partial. Comparing a run's sends against
+    it invents non-arrival. The same rule as the analyser's boundary handling: do not carve up a
+    window shorter than three seconds.
+    """
+    seconds = sorted(
+        {
+            int(b["bucket_ts"])
+            for b in buckets
+            if str(b.get("direction")) == "up" and b.get("family") in families
+        }
+    )
+    if len(seconds) < 3:
+        return None
+    contiguous = [seconds[0]]
+    for sec in seconds[1:]:
+        if sec != contiguous[-1] + 1:
+            break
+        contiguous.append(sec)
+    if len(contiguous) < 3:
+        return None
+    return contiguous[0], contiguous[-1]
+
+
+def _arrival_dict(loss: Any) -> dict[str, Any]:
+    """One shape for arrival, wherever it is reported.
+
+    Neutral naming on purpose: `not_arrived` is what was observed, and the basis says how strongly.
+    """
+    if loss is None:
+        return {"basis": "unobserved", "observed": False,
+                "notes": ["no ledger, so arrival cannot be compared"]}
+    detail = loss.as_dict()
+    return {
+        "basis": detail["basis"],
+        "observed": detail["observed"],
+        "expected": detail["expected"],
+        "received": detail["received"],
+        "not_arrived": detail["lost"],
+        "late": detail["late"],
+        "fraction_not_arrived": detail["loss_fraction"],
+        "late_by_buffer": detail["late_by_buffer"],
+        "notes": detail["notes"],
+    }

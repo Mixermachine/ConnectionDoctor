@@ -150,3 +150,35 @@ def test_loading_results_ignores_corrupt_files(tmp_path) -> None:
     (tmp_path / "other.txt").write_text("ignored")
     results = load_results(str(tmp_path))
     assert list(results) == ["a"]
+
+
+def test_a_stored_cell_can_be_re_analysed_without_the_server(tmp_path) -> None:
+    """The stored JSON must contain the evidence, not only the conclusions.
+
+    A result that keeps the derived numbers and throws away the buckets cannot be re-checked when the
+    analyser changes, and a disputed figure becomes unarguable.
+    """
+    import json
+
+    from tools.matrix import analyze
+    from tools.matrix.run import CellRun, save_result
+
+    sends = [{"family": "v4", "stream_id": 1, "seq": i + 1, "mono_ns": i * 20_000_000,
+              "wall_ns": 1_700_000_000_000_000_000 + i * 20_000_000} for i in range(100)]
+    ledger = {"sends": sends, "echoes": [], "stalls": [], "missing": False, "closed": True}
+    server = {"buckets_1s": [{"family": "v4", "direction": "up", "rx": 60, "bucket_ts": 1,
+                              "ring_dropped": 0, "rxq_dropped": 0}],
+              "identity": {"received": 60, "expected": 100}}
+
+    run = CellRun(cell_id="replay", valid=True, server_analysis=server,
+                  analysis={"verdict": {"arrival": {"received": 60}}})
+    path = save_result(str(tmp_path), run)
+
+    stored = json.load(open(path, encoding="utf-8"))
+    assert stored["server_analysis"]["buckets_1s"], "the evidence must survive to disk"
+
+    replay = analyze.cell_verdict(
+        "replay", ledger, stored["server_analysis"], families=["v4"]
+    )
+    assert replay["arrival"]["received"] == 60
+    assert replay["arrival"]["not_arrived"] == 40
