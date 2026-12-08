@@ -26,6 +26,7 @@ from src.services.manager import SessionService
 from src.services.sessions import Admission
 from src.state import STATE
 from src.storage.db import init_db
+from src.storage.repository import Repository
 from src.storage.writer import Writer
 from src.udp.pinning import PinTable
 from src.udp.echo import EchoSender
@@ -47,6 +48,7 @@ class Server:
 
         self.writer: Writer | None = None
         self.registry: ClientRegistry | None = None
+        self.repository: Repository | None = None
         self.service: SessionService | None = None
         self.ingest: Ingest | None = None
         self.receiver: ReceiverLoop | None = None
@@ -196,6 +198,13 @@ class Server:
         app["sessions"] = self.service
         app["state"] = STATE
         app["ingest"] = self.ingest
+        # One read-only connection for the API. WAL means a reader never blocks the writer, and a
+        # separate connection means an API query cannot be serialised behind a write batch.
+        if self.repository is None:
+            self.repository = Repository(
+                str(settings.db_path), busy_timeout_ms=settings.db_busy_timeout_ms
+            )
+        app["repository"] = self.repository
         app["on_kill"] = self._on_kill
         self._runner = web.AppRunner(app)
         await self._runner.setup()
@@ -292,6 +301,9 @@ class Server:
             log.info("writer stats: %s", self.writer.stats())
         if self.registry is not None:
             self.registry.close()
+        if self.repository is not None:
+            self.repository.close()
+            self.repository = None
         for closer in reversed(self._closers):
             with contextlib.suppress(Exception):
                 await closer()

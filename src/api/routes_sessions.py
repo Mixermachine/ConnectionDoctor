@@ -456,6 +456,132 @@ async def session_detail(request: web.Request) -> web.Response:
     )
 
 
+# --------------------------------------------------------------------------------------
+# Admin read routes: what a finished run actually recorded.
+#
+# Without these, analysing a 10-minute run means `kubectl exec` + sqlite3, which the owner cannot
+# reproduce and which cannot be re-run against stored results. Read-only, admin scope, bounded.
+# --------------------------------------------------------------------------------------
+
+MAX_SESSIONS_PAGE = 200
+MAX_ANALYSIS_ROWS = 20000
+
+
+def _bounded(value: Any, default: int, low: int, high: int) -> int:
+    """Clamp a query parameter. An unbounded limit on a bucket table is a memory exhaustion."""
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        return default
+    return max(low, min(high, n))
+
+
+def _row_dict(row: Any) -> dict[str, Any]:
+    return {key: row[key] for key in row.keys()}
+
+
+@require_admin
+async def admin_list_sessions(request: web.Request) -> web.Response:
+    """Recent sessions, newest first. Enough to find a run; not enough to analyse one."""
+    repository = request.app.get("repository")
+    if repository is None:  # pragma: no cover - wiring bug
+        return _error("session store unavailable", status=503, code="unavailable")
+    limit = _bounded(request.query.get("limit"), 50, 1, MAX_SESSIONS_PAGE)
+    rows = repository.recent_sessions(limit)
+    sessions = [
+        {
+            "session_id": row.session_id,
+            "device_label": row.device_label,
+            "created_at": row.created_at,
+            "closed_at": row.closed_at,
+            "state": row.state,
+            "modes": row.modes,
+            "duration_s": row.duration_s,
+            "grant_id": row.grant_id,
+        }
+        for row in rows
+    ]
+    return _json({"sessions": sessions, "count": len(sessions), "limit": limit})
+
+
+@require_admin
+async def admin_session_analysis(request: web.Request) -> web.Response:
+    """Everything the analyser needs for one finished session, in one response.
+
+    Deliberately complete rather than convenient: the per-second buckets, the gap events, the socket
+    instrument samples and the pinning history are what separate "the path was silent" from "we
+    dropped it", and a caller that has to issue four requests will eventually issue three.
+    """
+    repository = request.app.get("repository")
+    if repository is None:  # pragma: no cover - wiring bug
+        return _error("session store unavailable", status=503, code="unavailable")
+    try:
+        session_id = int(request.match_info["session_id"])
+    except ValueError:
+        raise web.HTTPBadRequest(reason="session_id must be an integer")
+
+    session = repository.session(session_id)
+    if session is None:
+        return _error("no such session", status=404, code="not_found")
+
+    limit = _bounded(request.query.get("limit"), MAX_ANALYSIS_ROWS, 1, MAX_ANALYSIS_ROWS)
+    since = request.query.get("since_ts")
+
+    streams = [_row_dict(r) for r in repository.streams(session_id)]
+    buckets = [_row_dict(r) for r in repository.bucket_rows(session_id)]
+    truncated = len(buckets) > limit
+    buckets = buckets[:limit]
+    if since is not None:
+        try:
+            floor = float(since)
+        except ValueError:
+            raise web.HTTPBadRequest(reason="since_ts must be a number")
+        buckets = [b for b in buckets if b["bucket_ts"] >= floor]
+
+    gaps = [_row_dict(r) for r in repository.gaps(session_id)]
+    registrations = [_row_dict(r) for r in repository.registrations(session_id)]
+    ledger = [_row_dict(r) for r in repository.ledger_segments(session_id)]
+
+    # The accounting identity, computed here rather than left to the reader: what arrived is what
+    # was counted, plus what our own ring refused. If these disagree, the run is not analysable and
+    # saying so is more useful than a plausible-looking number.
+    rx_total = sum(int(b.get("rx") or 0) for b in buckets)
+    ring_dropped = sum(int(b.get("ring_dropped") or 0) for b in buckets)
+    identity = {
+        "bucket_rx_sum": rx_total,
+        "bucket_ring_dropped_sum": ring_dropped,
+        "buckets_truncated": truncated,
+        "per_stream": {},
+    }
+    for b in buckets:
+        key = f"{b['stream_id']}:{b['family']}"
+        entry = identity["per_stream"].setdefault(key, {"rx": 0, "ring_dropped": 0})
+        entry["rx"] += int(b.get("rx") or 0)
+        entry["ring_dropped"] += int(b.get("ring_dropped") or 0)
+
+    return _json(
+        {
+            "session": {
+                "session_id": session.session_id,
+                "device_label": session.device_label,
+                "created_at": session.created_at,
+                "closed_at": session.closed_at,
+                "state": session.state,
+                "modes": session.modes,
+                "duration_s": session.duration_s,
+                "grant_id": session.grant_id,
+            },
+            "streams": streams,
+            "buckets_1s": buckets,
+            "gaps": gaps,
+            "registrations": registrations,
+            "send_ledger": ledger,
+            "identity": identity,
+            "limits": {"limit": limit, "since_ts": since},
+        }
+    )
+
+
 ROUTES: list[tuple[str, str, Any]] = [
     ("GET", "/api/sessions/{session_id}", session_detail),
     ("POST", "/api/sessions", create_session),
@@ -473,4 +599,6 @@ ROUTES: list[tuple[str, str, Any]] = [
     ("GET", "/api/admin/clients", list_clients),
     ("POST", "/api/admin/clients/{client_id}/rotate", rotate_client),
     ("POST", "/api/admin/clients/{client_id}/revoke", revoke_client),
+    ("GET", "/api/admin/sessions", admin_list_sessions),
+    ("GET", "/api/admin/sessions/{session_id}/analysis", admin_session_analysis),
 ]

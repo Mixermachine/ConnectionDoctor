@@ -31,6 +31,9 @@ class SessionRow:
     duration_s: int
     byte_budget: int
     closed_at: float | None
+    # The grant a run was admitted under. Recorded so two iterations can be told apart: a result
+    # without its grant id cannot be matched to the admission window that produced it (D14).
+    grant_id: str | None = None
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> "SessionRow":
@@ -44,6 +47,7 @@ class SessionRow:
             duration_s=row["duration_s"],
             byte_budget=row["byte_budget"],
             closed_at=row["closed_at"],
+            grant_id=row["grant_id"] if "grant_id" in row.keys() else None,
         )
 
 
