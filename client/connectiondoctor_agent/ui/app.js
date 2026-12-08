@@ -102,6 +102,11 @@
       live.textContent = "State: " + name + ". " + (EXPLAIN[name] || "");
     }
 
+    // The trace accumulates client-side from these 1 Hz updates; it is never sent anywhere.
+    if (window.CDTrace && window.CDTrace.update) {
+      window.CDTrace.update(state);
+    }
+
     var verdictBlock = document.getElementById("verdict-block");
     if (state.verdict) {
       text("verdict", state.verdict);

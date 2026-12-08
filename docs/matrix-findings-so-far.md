@@ -287,6 +287,16 @@ state word plus its explanation, not a changing number.
 `tools/a11y_static.py` enforces ten of these structurally and runs in CI. It states its own limit in its
 output: it cannot verify how a focus ring looks or how a screen reader sounds, and it does not claim to.
 
-**Still missing against the plan's Phase 3b gate:** the streaming chart, and therefore the
-keyboard-operable pause/resume/zoom/reset controls that act on it. That is a real feature gap, recorded
-here rather than approximated by wiring controls to nothing.
+**The chart followed.** `chart_logic.js` (buffer, window, segmentation, summary) and `charts.js`
+(drawing and controls) with four real `<button>`s: pause, zoom in, zoom out, reset. Fixed 140 px band,
+so nothing shifts under a reader when a number changes.
+
+Two rules in the logic, both tested: cumulative counters are stored as per-second deltas (a chart of
+cumulative counters only goes up and hides every stall), and **a gap is drawn as a gap** -- the
+segmentation splits the series at a missing second instead of drawing a straight line through time
+nobody measured. A single measured second is still drawn, because dropping it would make the chart
+disagree with the gap list.
+
+The logic is verified under `node --test` (ten tests, run locally and skipped where node is absent).
+The drawing itself is **not** claimed as verified: that needs a browser and a person, and the tooling
+here says so rather than implying otherwise.

@@ -20,6 +20,19 @@
     <p id="state-note" class="lede">Reading the agent's state file.</p>
   </header>
 
+  <section class="trace" aria-labelledby="trace-heading">
+    <h2 id="trace-heading">Trace</h2>
+    <canvas id="trace" class="trace-canvas" height="140" role="img"
+            aria-label="Echoes per second over the last five minutes. Gaps are drawn as gaps."></canvas>
+    <p id="trace-text" class="muted">No samples yet.</p>
+    <div class="trace-controls">
+      <button id="trace-toggle" type="button">Pause</button>
+      <button id="trace-zoom-in" type="button">Zoom in</button>
+      <button id="trace-zoom-out" type="button">Zoom out</button>
+      <button id="trace-reset" type="button">Reset</button>
+    </div>
+  </section>
+
   <section class="verdict" id="verdict-block" hidden>
     <h2>Verdict</h2>
     <pre id="verdict" class="mono"></pre>
@@ -66,6 +79,8 @@
     </p>
   </footer>
 </main>
+<script src="/chart_logic.js"></script>
+<script src="/charts.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

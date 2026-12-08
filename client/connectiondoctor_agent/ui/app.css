@@ -81,3 +81,25 @@ a:focus:not(:focus-visible), button:focus:not(:focus-visible) { outline: none; }
 @media (prefers-reduced-motion: no-preference) {
   h1.state { transition: color .25s ease; }
 }
+
+/* Fixed height on purpose: a chart that grows as it fills drags the rest of the page with it, and a
+   page that moves under a reader mid-call is worse than a smaller chart. */
+.trace-canvas {
+  display: block;
+  width: 100%;
+  height: 140px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.trace-controls { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .6rem; }
+.trace-controls button {
+  font: inherit;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: .45rem .8rem;
+  cursor: pointer;
+}
+.trace-controls button:hover { border-color: var(--muted); }
