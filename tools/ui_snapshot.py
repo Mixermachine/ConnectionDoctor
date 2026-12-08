@@ -49,7 +49,10 @@ def main(argv: list[str] | None = None) -> int:
             if current != wanted:
                 stale.append(target.name)
             continue
-        target.write_text(wanted, encoding="utf-8")
+        # Explicit LF: a snapshot committed with CRLF is normalised by git and then churns on every
+        # Windows checkout, which turns a review artefact into diff noise.
+        with open(target, "w", encoding="utf-8", newline=chr(10)) as handle:
+            handle.write(wanted)
         print(f"wrote {target}")
 
     if args.check:
