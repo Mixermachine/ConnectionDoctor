@@ -150,3 +150,100 @@ def test_report_needs_no_server(monkeypatch) -> None:
 
     monkeypatch.setattr(cli, "ServerClient", explode)
     assert cli.main(["--report", "--results", "results/does-not-exist"]) == 0
+
+
+# ---------------------------------------------------------------------------------------
+# Families run together, spare streams are not traffic
+# ---------------------------------------------------------------------------------------
+
+def test_families_are_started_together_not_one_after_the_other() -> None:
+    """The bug this pins: a sequential loop started the second family at t=duration.
+
+    On a 600 s cell, v6 would then have been rejected in full -- and the matrix would have reported
+    that IPv6 was dead, from evidence that was never collected.
+    """
+    import threading
+
+    events: list[str] = []
+    lock = threading.Lock()
+
+    class FakeClient:
+        def __init__(self, family: str) -> None:
+            self.family = family
+            self.session_id = None
+
+        def bind(self, families):
+            events.append(f"bind:{self.family}")
+
+        def run(self, duration_s):
+            with lock:
+                events.append(f"run-start:{self.family}")
+            # Both families must be running before either finishes.
+            import time
+
+            time.sleep(0.05)
+            with lock:
+                events.append(f"run-end:{self.family}")
+            return {"families": {self.family: {"sent": 1}}, "stalls": 0}
+
+        def close(self):
+            events.append(f"close:{self.family}")
+
+    def factory(**kwargs):
+        return FakeClient(kwargs["family"])
+
+    cell = Cell(cell_id="dual", kind="udp", modes=("audio",), families=("v4", "v6"),
+                duration_s=1)
+    stats = cli.run_families(
+        cell=cell, streams=[], key=b"k" * 32, issued={"session_id": 1},
+        base_url="http://localhost", ledger=None, duration_s=1,
+        clock=lambda: 0.0, factory=factory,
+    )
+    starts = [i for i, e in enumerate(events) if e.startswith("run-start")]
+    ends = [i for i, e in enumerate(events) if e.startswith("run-end")]
+    assert len(starts) == 2
+    assert max(starts) < min(ends), f"families ran in sequence: {events}"
+    assert set(stats["per_family"]) == {"v4", "v6"}
+
+
+def test_a_failing_family_does_not_hide_the_other() -> None:
+    class Boom:
+        def __init__(self, family):
+            self.family = family
+            self.session_id = None
+
+        def bind(self, families):
+            if self.family == "v6":
+                raise RuntimeError("no v6 route")
+
+        def run(self, duration_s):
+            return {"families": {self.family: {"sent": 5}}, "stalls": 0}
+
+        def close(self):
+            pass
+
+    cell = Cell(cell_id="dual", kind="udp", modes=("audio",), families=("v4", "v6"),
+                duration_s=1)
+    stats = cli.run_families(
+        cell=cell, streams=[], key=b"k" * 32, issued={"session_id": 1},
+        base_url="http://localhost", ledger=None, duration_s=1,
+        clock=lambda: 0.0, factory=lambda **kw: Boom(kw["family"]),
+    )
+    assert "v4" in stats["per_family"], "the working family's evidence must survive"
+    assert any("v6" in error for error in stats["errors"])
+
+
+def test_spare_streams_are_not_sent_on() -> None:
+    """A spare is failover capacity. Sending on it doubles the rate and invents a deficit."""
+    from tools.matrix.run import streams_for
+
+    cell = Cell(cell_id="c", kind="udp", modes=("audio",), families=("v4",), duration_s=1)
+    issued = {
+        "streams": [
+            {"stream_id": 1, "name": "audio", "families": ["v4"], "rate_hz": 50,
+             "pkt_size": 160, "echo_policy": "all", "is_spare": False},
+            {"stream_id": 2, "name": "audio", "families": ["v4"], "rate_hz": 50,
+             "pkt_size": 160, "echo_policy": "all", "is_spare": True},
+        ]
+    }
+    assert [s.stream_id for s in streams_for(cell, issued)] == [1]

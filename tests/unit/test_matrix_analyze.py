@@ -210,3 +210,17 @@ def test_echoes_is_a_declared_field_not_a_bolted_on_attribute(tmp_path) -> None:
                           families=["v4"])
     result.echoes = echo_summary(load_ledger(path))
     assert "echoes" in result.as_dict()
+
+
+def test_boundary_seconds_are_not_a_deficit(tmp_path) -> None:
+    """A perfect run reported 52 'missing' datagrams because the two series anchor independently.
+
+    The client anchors to its first send and the server to its first bucket; a sub-second offset
+    splits one second's traffic across two buckets. Boundaries are compared by total instead.
+    """
+    path = write_ledger(tmp_path, sends("v4", 200, rate_hz=100))
+    ledger = load_ledger(path)
+    result = analyse_cell("c8", ledger, {"buckets_1s": buckets("v4", 2, 100)}, families=["v4"])
+    assert result.per_family["v4"]["sent"] == 200
+    assert result.per_family["v4"]["received"] == 200
+    assert result.per_family["v4"]["residual_deficit"] == 0

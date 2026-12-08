@@ -94,22 +94,16 @@ def run_udp_with_issued(
                     "cell": cell.as_dict(),
                 }
             )
-            per_family: dict[str, Any] = {}
-            stalls = 0
-            for family in cell.families:
-                client = _client_for_family(
-                    key=key, streams=streams, family=family, base_url=base_url,
-                    issued=issued, ledger=ledger, clock=clock,
-                )
-                try:
-                    client.session_id = run.session_id
-                    client.bind((family,))
-                    stats = client.run(run.duration_s)
-                    per_family[family] = stats["families"].get(family, {})
-                    stalls += int(stats.get("stalls", 0))
-                finally:
-                    client.close()
-            run.client_stats = {"per_family": per_family, "stalls": stalls}
+            run.client_stats = run_families(
+                cell=cell,
+                streams=streams,
+                key=key,
+                issued=issued,
+                base_url=base_url,
+                ledger=ledger,
+                duration_s=run.duration_s,
+                clock=clock,
+            )
     finally:
         server.stop_session(run.session_id)
 
@@ -132,6 +126,69 @@ def run_udp_with_issued(
     if run.client_stats.get("stalls"):
         run.reason = f"{run.client_stats['stalls']} client-side stall(s); excluded by the analyser"
     return run
+
+
+def run_families(
+    *,
+    cell: runner.Cell,
+    streams: list[StreamSpec],
+    key: bytes,
+    issued: dict[str, Any],
+    base_url: str,
+    ledger: Ledger,
+    duration_s: int,
+    clock: Callable[[], float],
+    factory: Callable[..., MatrixClient] | None = None,
+) -> dict[str, Any]:
+    """Send every family **at the same time**, and return per-family stats.
+
+    Concurrently is the whole point of a dual cell. The first version looped the families one after
+    another, so the second family started at t=duration -- exactly when the session expires. On a
+    600 s cell that means v6 traffic would have been rejected in full and the matrix would have
+    reported that IPv6 was dead. It is also not what a Teams call does: both families are live
+    simultaneously, so measuring them in sequence measures something nobody experiences.
+    """
+    build = factory or _client_for_family
+    results: dict[str, Any] = {}
+    errors: list[str] = []
+    threads: list[threading.Thread] = []
+
+    def one(family: str) -> None:
+        client = None
+        try:
+            client = build(
+                key=key,
+                streams=streams,
+                family=family,
+                base_url=base_url,
+                issued=issued,
+                ledger=ledger,
+                clock=clock,
+            )
+            client.session_id = int(issued["session_id"])
+            client.bind((family,))
+            stats = client.run(duration_s)
+            results[family] = stats["families"].get(family, {})
+            results.setdefault("stalls", 0)
+            results["stalls"] += int(stats.get("stalls", 0))
+        except Exception as exc:  # one family failing must not hide the other's evidence
+            errors.append(f"{family}: {type(exc).__name__}: {exc}")
+        finally:
+            if client is not None:
+                client.close()
+
+    for family in cell.families:
+        thread = threading.Thread(target=one, args=(family,), name=f"family-{family}", daemon=True)
+        thread.start()
+        threads.append(thread)
+    for thread in threads:
+        thread.join()
+
+    return {
+        "per_family": {f: v for f, v in results.items() if f != "stalls"},
+        "stalls": int(results.get("stalls", 0)),
+        "errors": errors,
+    }
 
 
 def run_parallel_cell(

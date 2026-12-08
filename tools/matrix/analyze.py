@@ -190,8 +190,18 @@ def analyse_cell(
             if key[0] != family:
                 continue
             got_series = got_by.get(key, {})
+            # First and last second are boundaries: the client and server anchor their series
+            # independently, so a sub-second offset splits one second's traffic across two buckets
+            # and invents a deficit. On a run where totals match exactly, this was reporting 52
+            # "missing" datagrams. Boundaries are compared by total, not per second.
+            # Only exclude boundaries when interior seconds exist. With one or two seconds every
+            # second *is* a boundary, and excluding them all would hide a real shortfall -- which
+            # the tests caught immediately.
+            boundary: set[int] = set()
+            if len(sent_series) >= 3:
+                boundary = {min(sent_series), max(sent_series)}
             for second, sent in sent_series.items():
-                if second in excluded:
+                if second in excluded or second in boundary:
                     continue
                 got = got_series.get(second, 0)
                 if sent - got > TOLERANCE:

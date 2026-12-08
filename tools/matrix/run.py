@@ -152,6 +152,10 @@ def streams_for(cell: runner.Cell, issued: dict[str, Any]) -> list[StreamSpec]:
     """Use the server's own stream plan, so client and server cannot disagree about stream ids."""
     out: list[StreamSpec] = []
     for stream in issued.get("streams") or []:
+        # A spare stream is failover capacity. Sending on it doubles the cell's rate and makes the
+        # expected-per-second number wrong, which the analyser would then report as a deficit.
+        if stream.get("is_spare"):
+            continue
         out.append(
             StreamSpec(
                 stream_id=int(stream["stream_id"]),
