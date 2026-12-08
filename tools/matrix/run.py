@@ -257,6 +257,9 @@ def run_udp_cell(
     )
     analysis.echoes = analyze.echo_summary(ledger_records)
     run.analysis = analysis.as_dict()
+    run.analysis["verdict"] = analyze.cell_verdict(
+        cell.cell_id, ledger_records, run.server_analysis, families=cell.families
+    )
 
     # Validity is about the *measurement*, not about whether the answer was pleasing: our own drops
     # and any stop condition invalidate the cell, a surprising number does not.

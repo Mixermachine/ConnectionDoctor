@@ -224,3 +224,82 @@ def test_boundary_seconds_are_not_a_deficit(tmp_path) -> None:
     assert result.per_family["v4"]["sent"] == 200
     assert result.per_family["v4"]["received"] == 200
     assert result.per_family["v4"]["residual_deficit"] == 0
+
+
+# ---------------------------------------------------------------------------------------
+# The composed verdict
+# ---------------------------------------------------------------------------------------
+
+def test_a_clean_cell_gets_no_verdict_at_all() -> None:
+    """No silence means no question. Inventing a verdict would be worse than reporting none."""
+    from tools.matrix.analyze import cell_verdict
+
+    ledger = {"sends": sends("v4", 100), "echoes": [], "stalls": [], "missing": False}
+    server = {"buckets_1s": buckets("v4", 2, 50), "identity": {}}
+    verdict = cell_verdict("clean", ledger, server, families=["v4"])
+    assert verdict["attributed"] is False
+    assert "no silence to attribute" in verdict["reason"]
+
+
+def test_a_short_family_is_attributed_with_the_family_differential() -> None:
+    from tools.matrix.analyze import cell_verdict
+
+    ledger = {"sends": sends("v4", 50) + sends("v6", 50), "echoes": [], "stalls": [],
+              "missing": False}
+    server = {
+        "buckets_1s": buckets("v4", 1, 50) + [dict(b, rx=0) for b in buckets("v6", 1, 50)],
+        "identity": {},
+    }
+    verdict = cell_verdict("split", ledger, server, families=["v4", "v6"])
+    assert verdict["attributed"] is True
+    assert verdict["axis_a"] == "path"
+    assert verdict["axis_c"] == "family-specific"
+    assert verdict["scope"] == "V6-ONLY"
+    assert verdict["summary_scope"] == "whole cell, not per incident"
+
+
+def test_our_own_ring_drop_vetoes_the_verdict() -> None:
+    """A cell where we dropped packets must not produce a path claim, however short it looks."""
+    from tools.matrix.analyze import cell_verdict
+
+    ledger = {"sends": sends("v4", 100), "echoes": [], "stalls": [], "missing": False}
+    server = {"buckets_1s": [dict(b, rx=10, ring_dropped=40) for b in buckets("v4", 2, 50)],
+              "identity": {}}
+    verdict = cell_verdict("ours", ledger, server, families=["v4"])
+    assert verdict["axis_a"] == "instrument-uncertain"
+    assert verdict["axis_b"] == "n/a"
+
+
+def test_a_missing_ledger_never_becomes_a_path_claim() -> None:
+    from tools.matrix.analyze import cell_verdict
+
+    ledger = {"sends": sends("v4", 100), "echoes": [], "stalls": [], "missing": True}
+    server = {"buckets_1s": [dict(b, rx=10) for b in buckets("v4", 2, 50)], "identity": {}}
+    verdict = cell_verdict("no-ledger", ledger, server, families=["v4"])
+    assert verdict["axis_a"] == "insufficient-attribution"
+
+
+def test_a_long_stall_is_attributed_to_this_machine() -> None:
+    from tools.matrix.analyze import cell_verdict
+
+    ledger = {
+        "sends": sends("v4", 100),
+        "echoes": [],
+        "stalls": [{"t": "stall", "late_ms": 5000.0, "where": "send", "family": "v4",
+                    "stream_id": 1}],
+        "missing": False,
+    }
+    server = {"buckets_1s": [dict(b, rx=10) for b in buckets("v4", 2, 50)], "identity": {}}
+    verdict = cell_verdict("slept", ledger, server, families=["v4"])
+    assert verdict["axis_a"] == "client-machine-sleep-or-freeze"
+
+
+def test_the_verdict_never_says_loss() -> None:
+    from tools.matrix.analyze import cell_verdict
+
+    ledger = {"sends": sends("v4", 50) + sends("v6", 50), "echoes": [], "stalls": [],
+              "missing": False}
+    server = {"buckets_1s": [dict(b, rx=0) for b in buckets("v4", 1, 50)]
+                             + [dict(b, rx=0) for b in buckets("v6", 1, 50)], "identity": {}}
+    verdict = cell_verdict("both", ledger, server, families=["v4", "v6"])
+    assert "loss" not in json.dumps(verdict).lower()

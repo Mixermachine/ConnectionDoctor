@@ -120,6 +120,9 @@ def run_udp_with_issued(
     )
     analysis.echoes = analyze.echo_summary(records)
     run.analysis = analysis.as_dict()
+    run.analysis["verdict"] = analyze.cell_verdict(
+        cell.cell_id, records, run.server_analysis, families=cell.families
+    )
 
     # Validity is about the measurement being sound, never about the answer being pleasing.
     run.valid = True
@@ -319,17 +322,25 @@ def render_report(results_dir: str) -> str:
         "",
         f"{len(results)} cell(s) on disk. Generated from stored JSON; no server access needed.",
         "",
-        "| cell | valid | commit | residual deficit | stalls | reason |",
+        "| cell | valid | commit | residual deficit | verdict | reason |",
         "|---|---|---|---|---|---|",
     ]
     for cell_id in sorted(results):
         record = results[cell_id]
         analysis = record.get("analysis") or {}
+        verdict = analysis.get("verdict") or {}
+        if verdict.get("attributed"):
+            rendered = (
+                f"A:{verdict['axis_a']} B:{verdict['axis_b']} "
+                f"C:{verdict['axis_c']} {verdict['direction']}"
+            )
+        else:
+            rendered = verdict.get("reason") or "-"
         lines.append(
             f"| {cell_id} | {'yes' if record.get('valid') else 'NO'} | "
             f"{(record.get('build_sha') or 'unknown')[:7]} | "
-            f"{analysis.get('residual_deficit', '-')} | "
-            f"{analysis.get('stalls', 0)} | {record.get('reason') or ''} |"
+            f"{analysis.get('residual_deficit', '-')} | {rendered} | "
+            f"{record.get('reason') or ''} |"
         )
     lines += [
         "",
