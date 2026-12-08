@@ -280,9 +280,33 @@ class SessionService:
         return view, 200
 
     # -- teardown --------------------------------------------------------------
+    def _persist_state(self, session_id: int, state: str) -> None:
+        """Write the session's terminal state to the database.
+
+        `q_set_session_state` existed and was called from nowhere, so every session row stayed
+        `active` forever. Consequences, all of them real: retention could never prune a session
+        (they all looked in progress), the console listed finished runs as live, and
+        `active_sessions` counted history.
+        """
+        from src.storage.repository import q_set_session_state
+
+        try:
+            self.writer.submit(*q_set_session_state(session_id=session_id, state=state))
+        except Exception:  # pragma: no cover - bookkeeping must not break a stop
+            log.exception("could not persist state %r for session %016x", state, session_id)
+
+    def expire_sessions(self, *, now: float | None = None) -> list[int]:
+        """Expire finished sessions and persist that, in one place."""
+        expired = self.admission.expire_sessions(now)
+        for session_id in expired:
+            self._persist_state(session_id, "expired")
+        return expired
+
     def stop(self, session_id: int, *, actor: str) -> bool:
         stopped = self.admission.stop_session(session_id)
         self._sessions.pop(session_id, None)
+        if stopped:
+            self._persist_state(session_id, "stopped")
         if self.on_stop is not None:
             self.on_stop(session_id)
         for issued in self._issued.values():
@@ -294,6 +318,8 @@ class SessionService:
     def kill(self, *, actor: str) -> dict[str, Any]:
         session_ids = list(self._sessions)
         result = self.admission.kill()
+        for session_id in list(self._sessions):
+            self._persist_state(session_id, "stopped")
         self._sessions.clear()
         if self.on_stop is not None:
             for session_id in session_ids:

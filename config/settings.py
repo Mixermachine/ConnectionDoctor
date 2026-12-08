@@ -163,6 +163,14 @@ class Settings(BaseSettings):
     replay_window: int = 4096
 
     # -- retention -------------------------------------------------------------
+    # Measurement data (buckets, gaps, ledgers). This is the window an ISP ticket can still be built
+    # from, so it is shorter than the raw-upload window below.
+    retention_days: int = 7
+    retention_bytes: int = 5 * 1024**3
+    retention_interval_s: int = 3600
+    """Housekeeping interval. An hour, so a prune cannot plausibly land inside a measurement."""
+
+    # Raw client uploads (queue deferred for v1, but the window is decided here).
     raw_retention_days: int = 14
     raw_retention_bytes: int = 20 * 1024**3
 

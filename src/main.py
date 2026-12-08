@@ -283,12 +283,44 @@ class Server:
             except Exception:  # pragma: no cover
                 log.exception("flush loop error")
 
+    async def retention_loop(self) -> None:
+        """Prune by age and size once an hour.
+
+        An hour, not a minute: retention is housekeeping, and a timer that fires often enough to be
+        noticed is a timer that will eventually fire in the middle of the thing being measured. The
+        prune never touches an active session, so a long run cannot be truncated by it.
+        """
+        from src.services.retention import Policy, apply as apply_prune
+
+        interval = max(60.0, float(getattr(settings, "retention_interval_s", 3600.0)))
+        while True:
+            await asyncio.sleep(interval)
+            repository = getattr(self, "repository", None)
+            if repository is None:
+                continue
+            try:
+                policy = Policy(
+                    retention_days=float(settings.retention_days),
+                    retention_bytes=int(settings.retention_bytes),
+                )
+                result = apply_prune(repository._conn, policy)
+                if result["deleted_sessions"]:
+                    log.info(
+                        "retention: %d session(s) pruned (%d by age, %d by size), live %d B",
+                        result["deleted_sessions"],
+                        result["deleted_by_age"],
+                        result["deleted_by_size"],
+                        result["live_bytes_after"],
+                    )
+            except Exception:  # pragma: no cover - housekeeping must not stop the service
+                log.exception("retention loop error")
+
     async def expiry_loop(self) -> None:
         while True:
             await asyncio.sleep(1.0)
             if self.service is None:
                 continue
-            expired = self.service.admission.expire_sessions()
+            expired = self.service.expire_sessions()
             for session_id in expired:
                 log.info("session %016x expired", session_id)
                 if self.ingest is not None:
@@ -357,6 +389,7 @@ class Server:
             self.add_task(self.drain_loop(), "cd-drain")
             self.add_task(self.flush_loop(), "cd-flush")
             self.add_task(self.expiry_loop(), "cd-expiry")
+            self.add_task(self.retention_loop(), "cd-retention")
         await self.start_http()
         await self._stop.wait()
         await self.shutdown()

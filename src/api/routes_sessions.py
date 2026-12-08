@@ -865,6 +865,78 @@ async def admin_export_csv(request: web.Request) -> web.Response:
     )
 
 
+RETENTION_CONFIRM = "prune"
+"""The confirmation string is checked server-side, not in the page.
+
+A browser check is a courtesy to the operator; the server check is the guard. Without it, a wrong
+confirmation would still delete data whenever the request did not come from the page.
+"""
+
+
+def _retention_policy(settings: Any) -> Any:
+    from src.services.retention import Policy
+
+    return Policy(
+        retention_days=float(getattr(settings, "retention_days", 7)),
+        retention_bytes=int(getattr(settings, "retention_bytes", 5 * 1024**3)),
+    )
+
+
+@require_admin
+async def admin_retention(request: web.Request) -> web.Response:
+    """Usage and a prune preview. Reads only: no DELETE, no VACUUM."""
+    repository = request.app.get("repository")
+    if repository is None:  # pragma: no cover - wiring bug
+        return _error("session store unavailable", status=503, code="unavailable")
+    from src.services.retention import preview
+
+    policy = _retention_policy(request.app["settings"])
+    payload = preview(repository._conn, policy)
+    payload["usage"] = repository.counts()
+    return _json(payload)
+
+
+@require_admin
+async def admin_retention_prune(request: web.Request) -> web.Response:
+    """Prune by age, then enforce the size cap. Requires an explicit confirmation."""
+    repository = request.app.get("repository")
+    if repository is None:  # pragma: no cover - wiring bug
+        return _error("session store unavailable", status=503, code="unavailable")
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if str(body.get("confirm") or "") != RETENTION_CONFIRM:
+        return _error(
+            f'pruning requires {{"confirm": "{RETENTION_CONFIRM}"}}',
+            status=400,
+            code="confirmation_required",
+        )
+    from src.services.retention import apply as apply_prune
+
+    auth = request["auth"]
+    policy = _retention_policy(request.app["settings"])
+    result = apply_prune(repository._conn, policy)
+    # The audit row is written after the mutation succeeds, and records what was removed.
+    registry = request.app.get("registry")
+    if registry is not None:
+        try:
+            registry.audit_external(
+                actor=auth.label,
+                action="retention.prune",
+                target="sessions",
+                detail={
+                    "deleted_sessions": result["deleted_sessions"],
+                    "deleted_by_age": result["deleted_by_age"],
+                    "deleted_by_size": result["deleted_by_size"],
+                },
+                src_ip=src_ip_of(request),
+            )
+        except Exception:  # pragma: no cover - audit must not undo a completed prune
+            log.exception("could not record the prune in the audit trail")
+    return _json(result)
+
+
 @require_admin
 async def admin_audit(request: web.Request) -> web.Response:
     """Read-only over an append-only table. There is no POST, PUT or DELETE here, by design."""
@@ -1014,6 +1086,8 @@ ROUTES: list[tuple[str, str, Any]] = [
     ("GET", "/api/admin/sessions/{session_id}/dashboard", admin_session_dashboard),
     ("GET", "/api/admin/sessions/{session_id}/stall-timeline", admin_stall_timeline),
     ("GET", "/api/admin/sessions/{session_id}/export.csv", admin_export_csv),
+    ("GET", "/api/admin/retention", admin_retention),
+    ("POST", "/api/admin/retention/prune", admin_retention_prune),
     ("GET", "/api/admin/audit", admin_audit),
     ("GET", "/api/admin/grants", admin_grants),
     ("GET", "/api/admin/server", admin_server),

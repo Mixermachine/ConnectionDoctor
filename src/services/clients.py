@@ -99,6 +99,31 @@ class ClientRegistry:
         self._conn.close()
 
     # -- audit -----------------------------------------------------------------
+    def audit_external(
+        self,
+        *,
+        actor: str,
+        action: str,
+        target: str | None = None,
+        detail: dict[str, Any] | None = None,
+        src_ip: str | None = None,
+        outcome: str = "ok",
+    ) -> None:
+        """Record an action taken outside this registry, such as a retention prune.
+
+        A separate entry point so callers cannot pass `actor_kind` and quietly claim to be the
+        bootstrap, and so the append-only property is enforced in one place.
+        """
+        self._audit(
+            actor=actor,
+            actor_kind="admin",
+            action=action,
+            target=target,
+            detail=detail,
+            src_ip=src_ip,
+            outcome=outcome,
+        )
+
     def _audit(
         self,
         *,

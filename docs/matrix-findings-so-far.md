@@ -177,3 +177,33 @@ its configured rate. Two separate mistakes stacked:
 The document now marks a second short **only** against a per-second expectation the server actually
 recorded. When it recorded none, the line reads `not compared` with the reason. An invented threshold
 produces invented faults, and this document exists to be attached to a complaint about a real one.
+
+## F16 — `q_set_session_state` was never called, so every session stayed `active` forever
+
+The statement existed in the repository and nothing invoked it. In the database, a session that
+finished an hour ago still said `active`.
+
+Consequences, all of them load-bearing:
+
+* **retention could never prune anything** — every finished session still looked in progress, so the
+  age rule matched nothing and the size cap could never be enforced;
+* the console listed finished runs as live, and `active_sessions` counted history;
+* the dashboard marked finished sessions `PROVISIONAL`, because that marker keys off `state`.
+
+Fixed at the service, which owns the writer: `stop`, `kill` and `expire_sessions` now persist the
+terminal state. Verified against a real server — the row reads `stopped` with a `closed_at`, and a
+prune afterwards removed it.
+
+## F17 — the child tables have no foreign key, so a session delete orphans the data that matters
+
+`streams`, `registrations` and `session_keys` declare `ON DELETE CASCADE`. `buckets_1s`, `gap_events`
+and `send_ledger` declare **no foreign key at all**.
+
+A retention built on `DELETE FROM sessions` would therefore delete almost nothing of substance, report
+success, and leave the database growing — the size cap unreachable and nobody the wiser until the disk
+filled. Retention now deletes children explicitly, in one transaction, and the size cap is enforced
+against real page accounting (`(page_count - freelist_count) * page_size`, re-measured after each
+deletion) rather than an invented per-session byte estimate.
+
+Verified: pruning one session removed its 5 bucket rows with it, and every child table was empty
+afterwards.
