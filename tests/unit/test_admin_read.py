@@ -330,3 +330,32 @@ async def test_a_revoked_token_is_refused_by_me(client) -> None:
     store.registry.revoke(client_id, actor="test")
     resp = await c.get("/api/me", headers=auth(token))
     assert resp.status == 401
+
+
+async def test_the_arming_ui_is_told_which_modes_do_nothing(client) -> None:
+    """The console renders its mode checkboxes from this endpoint, so the honesty has to live here.
+
+    `ws` and `control` have no implementation behind them (finding F1). If this payload called them
+    available, the page would offer a checkbox that opens a window measuring nothing -- and the owner
+    would read an empty report as a healthy line.
+    """
+    c, store = client
+    resp = await c.get("/api/admin/modes", headers=auth(store.admin_token))
+    assert resp.status == 200
+    body = await resp.json()
+
+    modes = {m["name"]: m for m in body["modes"]}
+    assert modes["audio"]["implemented"] is True
+    assert modes["ws"]["implemented"] is False
+    assert modes["control"]["implemented"] is False
+    assert "no server-side implementation" in modes["ws"]["note"]
+    assert modes["ws"]["note"], "an unimplemented mode must carry its reason, not just a flag"
+
+    # The presets come from the server too, so the page cannot drift from what arming accepts.
+    assert body["presets"]["meeting"]
+
+
+async def test_the_modes_endpoint_is_admin_only(client) -> None:
+    c, store = client
+    assert (await c.get("/api/admin/modes")).status == 401
+    assert (await c.get("/api/admin/modes", headers=auth(store.device_token))).status == 403

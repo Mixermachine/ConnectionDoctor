@@ -17,6 +17,8 @@ from aiohttp import web
 
 from config.settings import (
     ALL_MODES,
+    MODE_CONTROL,
+    MODE_WS,
     NEVER_AUTO_APPROVE,
     PRESETS,
     UDP_MODES,
@@ -1007,6 +1009,34 @@ SERVER_FIELDS = (
 )
 
 
+# Modes with no implementation behind them. The arming UI must say so, because a checkbox that looks
+# available is a promise that the mode will measure something -- and `ws` and `control` measure nothing
+# (findings F1). Kept next to the route rather than in the page so the page cannot drift from the API.
+_UNIMPLEMENTED_MODES: dict[str, str] = {
+    MODE_WS: "no server-side implementation: no socket is opened, so arming it measures nothing",
+    MODE_CONTROL: "a named cell with reasons and labelled substitutes, not a separate probe",
+}
+
+
+@require_admin
+async def admin_modes(request: web.Request) -> web.Response:
+    """What can actually be armed, and what each mode means. The console renders its checkboxes from
+    this so that adding a mode on the server does not require editing a page."""
+    modes = []
+    for name in ALL_MODES:
+        note = _UNIMPLEMENTED_MODES.get(name)
+        modes.append({
+            "name": name,
+            "implemented": note is None,
+            "note": note or "",
+        })
+    return _json({
+        "modes": modes,
+        "presets": {name: list(values) for name, values in PRESETS.items()},
+        "never_auto_approve": sorted(NEVER_AUTO_APPROVE),
+    })
+
+
 @require_admin
 async def admin_server(request: web.Request) -> web.Response:
     """What this server is configured to do, by whitelist.
@@ -1090,6 +1120,7 @@ ROUTES: list[tuple[str, str, Any]] = [
     ("POST", "/api/admin/retention/prune", admin_retention_prune),
     ("GET", "/api/admin/audit", admin_audit),
     ("GET", "/api/admin/grants", admin_grants),
+    ("GET", "/api/admin/modes", admin_modes),
     ("GET", "/api/admin/server", admin_server),
     ("DELETE", "/api/admin/clients/{client_id}", delete_client),
 ]

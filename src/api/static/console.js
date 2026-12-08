@@ -49,11 +49,35 @@ function setStatus(message, isError) {
   node.className = isError ? 'status error' : 'status';
 }
 
-function cell(row, text) {
+function cell(row, value) {
   const td = document.createElement('td');
-  td.textContent = text === null || text === undefined ? 'unobserved' : String(text);
+  /* A value may be a node. It never carries HTML: everything is built with createElement and
+     textContent, so a device label cannot become markup. */
+  if (value && typeof value === 'object' && value.nodeType === 1) {
+    td.appendChild(value);
+  } else {
+    td.textContent = value === null || value === undefined ? 'unobserved' : String(value);
+  }
   row.appendChild(td);
   return td;
+}
+
+function button(label, attrs) {
+  const node = document.createElement('button');
+  node.type = 'button';
+  node.textContent = label;
+  Object.keys(attrs || {}).forEach((key) => node.setAttribute(key, attrs[key]));
+  return node;
+}
+
+function actions(pairs) {
+  const host = document.createElement('span');
+  host.className = 'row-actions';
+  pairs.forEach((pair, index) => {
+    if (index) host.appendChild(document.createTextNode(' '));
+    host.appendChild(pair);
+  });
+  return host;
 }
 
 function table(container, columns, rows, emptyText) {
@@ -99,15 +123,103 @@ async function loadOverview() {
   );
 }
 
+/* -- arming ---------------------------------------------------------------
+ * The window is the only thing that lets the instrument measure, and it must be openable from here:
+ * the CLI route needs a bootstrap token the server keeps as a hash, so a page is the difference between
+ * working and not working.
+ */
+async function loadModes() {
+  const body = await api('/api/admin/modes');
+  const host = el('arm-modes');
+  host.textContent = '';
+  (body.modes || []).forEach((mode) => {
+    const label = document.createElement('label');
+    label.className = mode.implemented ? 'mode' : 'mode unimplemented';
+
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.value = mode.name;
+    box.id = 'mode-' + mode.name;
+    box.checked = mode.implemented;
+    /* An unimplemented mode stays selectable but is not selected by default, and it says what it is. */
+    label.appendChild(box);
+
+    const text = document.createElement('span');
+    text.textContent = mode.name;
+    label.appendChild(text);
+
+    if (!mode.implemented) {
+      const why = document.createElement('span');
+      why.className = 'reason';
+      why.textContent = mode.note;
+      label.appendChild(why);
+    }
+    host.appendChild(label);
+  });
+}
+
+function selectedModes() {
+  return Array.prototype.slice
+    .call(document.querySelectorAll('#arm-modes input[type=checkbox]'))
+    .filter((box) => box.checked)
+    .map((box) => box.value);
+}
+
+async function arm() {
+  const modes = selectedModes();
+  if (!modes.length) {
+    setArm('select at least one mode; a window with no modes cannot measure anything', true);
+    return;
+  }
+  try {
+    const body = await api('/api/admin/arm', {
+      method: 'POST',
+      body: {
+        allowed_modes: modes,
+        ttl_s: Number(el('arm-ttl').value) || 3600,
+        max_sessions: Number(el('arm-sessions').value) || 1,
+        byte_budget: Number(el('arm-bytes').value) || 500000000,
+      },
+    });
+    setArm('armed ' + body.grant.grant_id + ' for ' + body.grant.ttl_s + ' s, modes ' +
+      (modes.join(', ')), false);
+  } catch (err) {
+    setArm('arm refused: ' + err.code + ' (' + err.message + ')', true);
+  }
+  await loadOverview();
+}
+
+async function disarmConfirm() {
+  try {
+    await api('/api/admin/disarm', { method: 'POST', body: {} });
+    setArm('disarmed: no window is open, so nothing will be measured', false);
+  } catch (err) {
+    setArm('disarm refused: ' + err.code + ' (' + err.message + ')', true);
+  }
+  await loadOverview();
+}
+
+function setArm(message, isError) {
+  const node = el('arm-result');
+  node.textContent = message || '';
+  node.className = isError ? 'status error' : 'status';
+}
+
 /* -- requests ------------------------------------------------------------- */
 async function loadRequests() {
   const body = await api('/api/admin/requests');
   const rows = body.requests || [];
   table(
     el('requests'),
-    ['id', 'device', 'modes', 'duration', 'bytes', 'state'],
+    ['id', 'device', 'modes', 'duration', 'bytes', 'state', ''],
     rows.map((r) => [r.request_id, r.device_label, (r.modes || []).join(','), r.duration_s,
-      r.bytes_estimate, r.state]),
+      r.bytes_estimate, r.state,
+      actions([
+        button('approve', { 'data-request': r.request_id, 'data-action': 'approve',
+          'aria-label': 'approve request ' + r.request_id }),
+        button('deny', { 'data-request': r.request_id, 'data-action': 'deny',
+          'aria-label': 'deny request ' + r.request_id }),
+      ])]),
     'No session requests are pending.'
   );
 }
@@ -129,8 +241,16 @@ async function loadClients() {
   const rows = body.clients || [];
   table(
     el('clients'),
-    ['id', 'label', 'scope', 'status', 'last seen'],
-    rows.map((c) => [c.client_id, c.label, c.scope, c.status, c.last_seen_at]),
+    ['id', 'label', 'scope', 'status', 'last seen', ''],
+    rows.map((c) => [c.client_id, c.label, c.scope, c.status, c.last_seen_at,
+      actions([
+        button('rotate', { 'data-client': c.client_id, 'data-action': 'rotate',
+          'aria-label': 'rotate token for ' + c.label }),
+        button('revoke', { 'data-client': c.client_id, 'data-action': 'revoke',
+          'aria-label': 'revoke token for ' + c.label }),
+        button('delete', { 'data-client': c.client_id, 'data-action': 'delete',
+          'aria-label': 'delete client ' + c.label }),
+      ])]),
     'No client tokens exist.'
   );
 }
@@ -174,9 +294,15 @@ async function loadSessions() {
   const rows = body.sessions || [];
   table(
     el('sessions'),
-    ['id', 'device', 'state', 'modes', 'started'],
+    ['id', 'device', 'state', 'modes', 'started', ''],
     rows.map((r) => [r.session_id, r.device_label, r.state, (r.modes || []).join(','),
-      r.created_at]),
+      r.created_at,
+      actions([
+        button('dashboard', { 'data-session': r.session_id, 'data-action': 'dashboard',
+          'aria-label': 'per-mode dashboard for session ' + r.session_id }),
+        button('report', { 'data-session': r.session_id, 'data-action': 'report',
+          'aria-label': 'run report for session ' + r.session_id }),
+      ])]),
     'No sessions have been recorded.'
   );
 }
@@ -252,6 +378,48 @@ async function loadDashboard(sessionId) {
   host.appendChild(cards);
 }
 
+async function loadReport(sessionId) {
+  const host = el('report');
+  host.textContent = 'loading…';
+  el('report-csv').hidden = true;
+  try {
+    /* Plain fetch, not api(): this endpoint returns markdown with a download disposition, and a JSON
+       helper would call that "not JSON" and lose the document. */
+    const headers = {};
+    if (token()) headers.Authorization = 'Bearer ' + token();
+    const response = await fetch('/api/admin/sessions/' + sessionId + '/stall-timeline', { headers });
+    if (!response.ok) {
+      host.textContent = 'report unavailable: HTTP ' + response.status;
+      return;
+    }
+    host.textContent = await response.text();
+    el('report-csv').hidden = false;
+    el('report-csv').setAttribute('data-session', sessionId);
+    el('report-caption').textContent = 'session ' + sessionId;
+  } catch (err) {
+    host.textContent = 'report unavailable: ' + err.message;
+  }
+}
+
+async function downloadCsv(sessionId) {
+  const headers = {};
+  if (token()) headers.Authorization = 'Bearer ' + token();
+  const response = await fetch('/api/admin/sessions/' + sessionId + '/export.csv', { headers });
+  if (!response.ok) {
+    setStatus('csv unavailable: HTTP ' + response.status, true);
+    return;
+  }
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'session-' + sessionId + '.csv';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
 function show(value) {
   return value === null || value === undefined ? 'unobserved' : String(value);
 }
@@ -321,6 +489,7 @@ async function refresh() {
   }
   try {
     await loadOverview();
+    await loadModes();
     await loadRequests();
     await loadClients();
     await loadSessions();
@@ -353,7 +522,15 @@ document.addEventListener('DOMContentLoaded', () => {
   el('ret-prune').addEventListener('click', prune);
   el('sessions').addEventListener('click', (event) => {
     const id = event.target.getAttribute('data-session');
-    if (id) loadDashboard(id);
+    const action = event.target.getAttribute('data-action');
+    if (action === 'report' && id) loadReport(id);
+    else if (id) loadDashboard(id);
+  });
+  el('arm').addEventListener('click', arm);
+  el('disarm').addEventListener('click', disarmConfirm);
+  el('report-csv').addEventListener('click', (event) => {
+    const id = event.target.getAttribute('data-session');
+    if (id) downloadCsv(id);
   });
   el('requests').addEventListener('click', (event) => {
     const id = event.target.getAttribute('data-request');

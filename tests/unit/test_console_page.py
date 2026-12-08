@@ -15,6 +15,8 @@ That trade is only safe if three things hold, and this file asserts all three:
 
 from __future__ import annotations
 
+import re
+
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
@@ -78,7 +80,11 @@ async def test_the_console_script_renders_unobserved_rather_than_zero(client) ->
     """The UI rule from the brief: a value the server did not report is `unobserved`, never 0."""
     text = await (await client.get("/static/console.js")).text()
     assert "unobserved" in text
-    assert "=== null || text === undefined" in text
+    # Matched by rule, not by variable name: pinning `text` here broke on a rename that preserved the
+    # behaviour, which is a test failing for the wrong reason.
+    assert re.search(r"null \|\| \w+ === undefined \? 'unobserved'", text), (
+        "the null/undefined fallback must render the word unobserved"
+    )
 
 
 async def test_static_traversal_is_still_refused(client) -> None:
@@ -132,3 +138,39 @@ async def test_sizes_are_rendered_in_units_not_raw_bytes(client) -> None:
     script = await (await client.get("/static/console.js")).text()
     assert "GiB" in script and "MiB" in script
     assert "unobserved" in script
+
+
+async def test_every_control_the_script_listens_for_is_actually_rendered(client) -> None:
+    """The console shipped with three dead interactions: approve/deny, rotate/revoke and the dashboard
+    were all wired to `data-*` attributes that no element ever carried, so the buttons did not exist.
+
+    This walks the pairs: anything READ by delegation must also be CREATED."""
+    text = await (await client.get("/static/console.js")).text()
+    read = set(re.findall(r"getAttribute\('(data-[a-z-]+)'\)", text))
+    assert read, "no delegated controls found; this guard would be vacuous"
+    for name in sorted(read):
+        created = re.search(
+            r"'" + re.escape(name) + r"'\s*:|setAttribute\('" + re.escape(name) + r"'", text
+        )
+        assert created, f"the script listens for {name} but never renders it"
+
+
+async def test_the_arm_panel_posts_the_window_the_server_expects(client) -> None:
+    """Arming from the page is the difference between the owner measuring their line and an
+    instruction they cannot carry out."""
+    page = await (await client.get("/console")).text()
+    script = await (await client.get("/static/console.js")).text()
+    for node_id in ("arm", "disarm", "arm-modes", "arm-ttl", "arm-sessions", "arm-bytes"):
+        assert f'id="{node_id}"' in page, f"the console is missing {node_id}"
+    for field in ("allowed_modes", "ttl_s", "max_sessions", "byte_budget"):
+        assert field in script, f"the arm request never sends {field}"
+    assert "'/api/admin/arm'" in script
+
+
+async def test_an_unimplemented_mode_is_shown_with_its_reason(client) -> None:
+    """Arming `ws` opens a window that measures nothing. The page must say so instead of offering a
+    checkbox that looks like the others."""
+    script = await (await client.get("/static/console.js")).text()
+    assert "mode.implemented" in script
+    assert "mode.note" in script
+    assert "unimplemented" in script

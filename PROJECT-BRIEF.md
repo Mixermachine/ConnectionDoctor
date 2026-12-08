@@ -109,6 +109,35 @@ sub-second dropouts, or Wi-Fi client micro-stalls.
 
 ---
 
+### 3.6 24-hour continuous run (2026-12-07 13:40 → 2026-12-08 13:40)
+
+**HTTP/TCP watcher:** 43,136 URL probes — **99.96 % ok**, 9 failures, 7 inconclusive.
+28,776 layer probes: **gateway 0 lost**, CGNAT 1, IPv4 1, IPv6 2 (one at the nightly
+reconnect). Hourly p50 127–156 ms, p95 470–535 ms — **no diurnal or evening
+pattern**, so ISP peak-hour congestion is not a factor.
+
+**Rare but severe stalls exist:** 14 probes >2.5 s (0.032 %), including **two 15 s
+stalls** (youtube 07:15 and 11:03 — one with TTFB 13.9 s, i.e. the stall was mid-
+body, not connect) and several 4–8.7 s TTFB stalls (serverfault ×4, all IPv4 to the
+same IP; letsencrypt 8.0 s; dhl 4.8 s; gitlab 4.6 s).
+
+**UDP media probe (1 Hz, one persistent socket):** 82,958 probes, **8 lost
+(0.01 %)**, jitter 4 ms. Exactly **one real stall: 5 s at 01:43:47**, coincident
+with the nightly WAN reconnect (public IPv6 prefix changed at 01:44:04). Three
+single-packet losses clustered 17:10–17:14 on 07.12.
+
+**Conclusion so far: no daytime multi-second UDP stall was captured.** Two readings,
+both open: (a) the fault is specific to the **Teams media path** (Microsoft relays,
+UDP 3478–3481) and does not show on Cloudflare STUN, or (b) no affected call
+occurred inside the window. This is the strongest argument for the server project:
+measure a Teams-like stream to an endpoint we control, on the route Teams uses.
+
+**Tooling caveat found and fixed:** the classifier used **p95 only**, so the two
+15-second stalls did **not** flip the verdict — it reported HEALTHY throughout. A
+rare 15 s stall is exactly the symptom the owner reports, so p95 is the wrong
+statistic on its own. Fixed: any probe >5 s forces `DEGRADED`, every >5 s probe is
+written to `events.log`, and the verdict now shows the worst probe in the window.
+
 ## 4. Hypotheses, ranked (with what would confirm each)
 
 **H1 — UDP media-path stall (best fit for the Teams symptom).**

@@ -23,6 +23,7 @@ from src.services.clients import ClientRegistry, Conflict, hash_token
 from src.services.sessions import Admission, Grant
 from src.storage.db import init_db
 from src.storage.repository import Repository
+from src.state import InstrumentState
 from src.storage.writer import Writer
 
 
@@ -43,6 +44,10 @@ class Store:
             label="laptop", scope="request", created_by="test"
         )
         self.admission = Admission()
+        # Mirrors main.py's wiring. Arming and disarming write `app["state"].admission_state`, and a
+        # fixture that omits it fails with KeyError -- which is a fixture telling the truth about a
+        # route that would 500 in any process that forgot to wire it.
+        self.state = InstrumentState()
 
     def add_session(self, session_id: int, grant_id: str | None) -> None:
         from src.storage.repository import q_insert_session
@@ -101,6 +106,7 @@ async def client(tmp_path):
     store = Store(tmp_path)
     app = create_app(ROUTES)
     app["registry"] = store.registry
+    app["state"] = store.state
     app["repository"] = store.repository
     app["sessions"] = Sessions(store.admission)
     app["settings"] = Settings()
@@ -316,3 +322,45 @@ def test_the_real_app_wires_the_settings_key_the_console_needs() -> None:
     )
     routes = pathlib.Path("src/api/routes_sessions.py").read_text(encoding="utf-8")
     assert 'request.app["settings"]' in routes
+
+
+async def test_arming_from_the_page_opens_the_window_the_page_promises(client) -> None:
+    """The whole point of the panel: a request shaped exactly as `console.js` builds it must arm.
+
+    This is the end-to-end check for the website route -- the payload the form sends, the response the
+    form reads, and the state an operator then sees on the same page.
+    """
+    c, store = client
+    # Exactly the body console.js sends.
+    body = {
+        "allowed_modes": ["audio", "video", "soak"],
+        "ttl_s": 3600,
+        "max_sessions": 4,
+        "byte_budget": 500000000,
+    }
+    resp = await c.post("/api/admin/arm", headers=auth(store.admin_token), json=body)
+    assert resp.status == 200, await resp.text()
+    granted = await resp.json()
+    assert granted["state"] == "armed"
+    # The fields the panel prints back to the operator.
+    assert granted["grant"]["grant_id"]
+    assert granted["grant"]["ttl_s"] == 3600
+    assert sorted(granted["grant"]["allowed_modes"]) == ["audio", "soak", "video"]
+
+    overview = await (await c.get("/api/admin/status", headers=auth(store.admin_token))).json()
+    assert overview["state"] == "armed", "the page must show the window it just opened"
+    assert overview["grant"]["max_sessions"] == 4
+
+    disarmed = await c.post("/api/admin/disarm", headers=auth(store.admin_token), json={})
+    assert disarmed.status == 200
+    after = await (await c.get("/api/admin/status", headers=auth(store.admin_token))).json()
+    assert after["state"] == "closed"
+
+
+async def test_arming_from_the_page_cannot_open_a_window_with_an_unknown_mode(client) -> None:
+    """A typo in the form must not arm a window that silently measures nothing."""
+    c, store = client
+    resp = await c.post("/api/admin/arm", headers=auth(store.admin_token),
+                        json={"allowed_modes": ["audio", "nonsense"]})
+    assert resp.status == 400
+    assert (await resp.json())["code"] == "unknown_mode"

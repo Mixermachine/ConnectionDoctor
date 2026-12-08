@@ -1,19 +1,4 @@
 {
-  "jobs": [
-    {
-      "id": "TmxG-zP4aC",
-      "name": "ConnectionDoctor hourly nudge",
-      "schedule": "1h",
-      "prompt": "ConnectionDoctor hourly nudge. Work autonomously, do not ask for permission.\n\n1. Read .pi/plans/2026-12-07-network-matrix-and-fault-injection.md and `.pi/plans/2026-12-07-connectiondoctor-build.md` §0/§12, then `todo list`.\n2. If the matrix plan has an unfinished phase: do the next one. Write code, write the tests the phase's gate names, run them, and commit. Commit messages state the failure being prevented, not the feature added.\n3. If every implementation phase is done: continue the network analysis. Run the next unrun matrix cell (10-minute window), analyse it with the analyzer (never by eye), record results in docs/matrix-runs.md, and convert every finding into either a regression test or a named hypothesis with its evidence.\n4. Deploy only when the full test suite is green and NO measurement session is armed or in flight. A push restarts the pod and destroys sessions and grants. If unsure whether a run is active, check /api/status admission_state and uptime before pushing.\n5. Never claim an infrastructure fact you have not verified in this session. Report briefly at the end: what changed, what the tests proved, what is next.\n\nHard rules: no client-side remediation (PROJECT-BRIEF §5), no new ingress/DNS/firewall changes, no verdicts beyond what Phase 2 actually implements, and the word \"loss\" is never used for something that was not observed.",
-      "enabled": true,
-      "type": "interval",
-      "intervalMs": 3600000,
-      "createdAt": "2026-12-07T23:48:26.952Z",
-      "runCount": 12,
-      "session": "01a250b6-52b1-7718-819c-1738f860c129",
-      "lastStatus": "success",
-      "lastRun": "2026-12-08T11:48:28.488Z"
-    }
-  ],
+  "jobs": [],
   "version": 1
 }

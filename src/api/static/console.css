@@ -15,3 +15,53 @@
 .card .reason, .card .family, .card .markers { display: block; font-size: 0.8rem; margin-top: 0.3rem; color: #8b949e; }
 .card .markers { color: #f0883e; }
 .cards-host { margin: 0.5rem 0 1rem; }
+
+/* -- arming --------------------------------------------------------------- */
+.arm-grid {
+  display: grid;
+  gap: 0.35rem 1rem;
+  grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+  margin: 0.75rem 0;
+}
+
+.arm-grid label.mode {
+  align-items: baseline;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.arm-grid label.mode .reason {
+  flex-basis: 100%;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+/* A mode with nothing behind it is visibly not the same as one that works. */
+.arm-grid label.unimplemented input {
+  outline: 1px dashed var(--line);
+}
+
+.row-actions button {
+  font-size: 0.85rem;
+  margin-right: 0.15rem;
+  padding: 0.15rem 0.45rem;
+}
+
+/* -- report --------------------------------------------------------------- */
+.report {
+  background: var(--surface, #12161c);
+  border: 1px solid var(--line);
+  border-radius: 0.4rem;
+  font-size: 0.82rem;
+  line-height: 1.45;
+  margin: 0.5rem 0 1.25rem;
+  max-height: 34rem;
+  overflow: auto;
+  padding: 0.85rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* Number fields sit next to a label and a button; 18rem each pushed the row off the page. */
+.row input[type='number'] { min-width: 7rem; max-width: 9rem; }

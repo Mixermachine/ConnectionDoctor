@@ -184,6 +184,28 @@ in this browser tab and is never written to a cookie or a server log. Close the 
 <div class="card"><span class="label">active sessions</span><span id="admission-sessions" class="value">unobserved</span></div>
 <div class="card"><span class="label">pending requests</span><span id="admission-pending" class="value">unobserved</span></div>
 </div>
+<h3>Arm a measurement window</h3>
+<p class="muted">
+Nothing is measured until a window is open. A window is capped by mode, session count, byte budget and
+time, and it ends by itself. It also ends if the pod restarts &mdash; so arm after the last deploy, not
+before it.
+</p>
+<p class="muted">
+A mode that is not implemented is shown unchecked with its reason. Arming it would open a window that
+measures nothing, which is worse than a window that says so.
+</p>
+<div id="arm-modes" class="arm-grid"></div>
+<div class="row">
+<label for="arm-ttl">ttl (seconds)</label>
+<input id="arm-ttl" type="number" min="60" max="86400" step="60" value="3600">
+<label for="arm-sessions">max sessions</label>
+<input id="arm-sessions" type="number" min="1" max="32" step="1" value="4">
+<label for="arm-bytes">byte budget</label>
+<input id="arm-bytes" type="number" min="1000000" step="1000000" value="500000000">
+<button id="arm" type="button">Arm</button>
+<button id="disarm" type="button">Disarm</button>
+</div>
+<p id="arm-result" class="status" role="status" aria-live="polite"></p>
 <h3>Grants</h3>
 <div id="grant-history" class="table-host"></div>
 </section>
@@ -215,6 +237,15 @@ in this browser tab and is never written to a cookie or a server log. Close the 
 <section>
 <h2>Sessions</h2>
 <div id="sessions" class="table-host"></div>
+<h3 id="report-caption">Run report</h3>
+<p class="muted">
+The document an ISP ticket attaches, rebuilt from the stored evidence. <strong>Not measured</strong>
+appears in words: a mode that did not run is never shown as a tick or a zero.
+</p>
+<div class="row">
+<button id="report-csv" type="button" hidden>Download CSV</button>
+</div>
+<pre id="report" class="report">Choose a session above and press report.</pre>
 <h3>Per-mode dashboard</h3>
 <p class="muted">A mode that was off says <strong>not measured</strong> in words. It is never a tick and never a zero.</p>
 <div id="dashboard" class="cards-host"></div>
